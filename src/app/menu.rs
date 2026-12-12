@@ -17,9 +17,9 @@ pub enum Command {
     OpenProject,
     CloseProject,
     ImmichConnection,
-    AddFromImmich,
     Organize,
     Captions,
+    Immich,
     EditCaption,
     EditDescription,
     MoveEarlier,
@@ -36,9 +36,9 @@ impl Command {
         Command::OpenProject,
         Command::CloseProject,
         Command::ImmichConnection,
-        Command::AddFromImmich,
         Command::Organize,
         Command::Captions,
+        Command::Immich,
         Command::EditCaption,
         Command::EditDescription,
         Command::MoveEarlier,
@@ -82,8 +82,7 @@ pub fn enabled(command: Command, s: &State) -> bool {
     match command {
         Quit => true,
         Settings | NewProject | OpenProject | ImmichConnection => !s.blocked,
-        CloseProject | Organize | Captions | EditCaption | EditDescription => project,
-        AddFromImmich => project && s.editable,
+        CloseProject | Organize | Captions | Immich | EditCaption | EditDescription => project,
         MoveEarlier => project && s.can_move_earlier,
         MoveLater => project && s.can_move_later,
         Remove => project && s.can_remove,
@@ -92,7 +91,7 @@ pub fn enabled(command: Command, s: &State) -> bool {
 }
 
 /// The app-wide ⌘-keys (⌘ is Ctrl on Windows). The project's own keys
-/// (⌘1/⌘2/⌘E/⌘D/⇧⌘M) are taken by the project view.
+/// (⌘1/⌘2/⌘3/⌘E/⌘D/⇧⌘M) are taken by the project view.
 pub fn shortcut(key: &Key, m: Modifiers) -> Option<Command> {
     if !m.command() || m.alt() {
         return None;
@@ -105,7 +104,6 @@ pub fn shortcut(key: &Key, m: Modifiers) -> Option<Command> {
         ("n", false) => Some(Command::NewProject),
         ("o", false) => Some(Command::OpenProject),
         ("w", false) => Some(Command::CloseProject),
-        ("i", true) => Some(Command::AddFromImmich),
         ("q", false) if cfg!(target_os = "macos") => Some(Command::Quit),
         _ => None,
     }
@@ -234,6 +232,7 @@ mod native {
             &[
                 &item(i, Command::Organize, "Organize", Some((cmd, Code::Digit1))),
                 &item(i, Command::Captions, "Captions", Some((cmd, Code::Digit2))),
+                &item(i, Command::Immich, "Immich", Some((cmd, Code::Digit3))),
             ],
         )?)?;
 
@@ -244,13 +243,6 @@ mod native {
             "Pictures",
             true,
             &[
-                &item(
-                    i,
-                    Command::AddFromImmich,
-                    "Add from Immich…",
-                    Some((shift_cmd, Code::KeyI)),
-                ),
-                &sep(),
                 &item(
                     i,
                     Command::EditCaption,
@@ -432,7 +424,6 @@ mod tests {
             ..Default::default()
         };
         assert!(enabled(Command::Remove, &open));
-        assert!(enabled(Command::AddFromImmich, &open));
         assert!(!enabled(Command::MoveEarlier, &open));
 
         let blocked = State {
@@ -455,10 +446,7 @@ mod tests {
         let key = |c: &str| Key::Character(c.into());
         assert_eq!(shortcut(&key("o"), cmd), Some(Command::OpenProject));
         assert_eq!(shortcut(&key(","), cmd), Some(Command::Settings));
-        assert_eq!(
-            shortcut(&key("I"), cmd | Modifiers::SHIFT),
-            Some(Command::AddFromImmich)
-        );
+        assert_eq!(shortcut(&key("I"), cmd | Modifiers::SHIFT), None);
         assert_eq!(shortcut(&key("o"), Modifiers::empty()), None);
         assert_eq!(shortcut(&key("o"), cmd | Modifiers::ALT), None);
         assert_eq!(shortcut(&key("e"), cmd), None);

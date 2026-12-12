@@ -1,5 +1,6 @@
 //! The Iced application shell: the welcome screen, the open project, and the
-//! Immich connection and picker overlays.
+//! Immich connection overlay; the Immich tab's picker lives here too, since
+//! it needs the connection.
 
 mod connection;
 mod icon;
@@ -59,6 +60,10 @@ struct App {
     error: Option<String>,
     /// Saving failed on the last close request; the next one quits anyway.
     close_anyway: bool,
+    /// The open project's Immich tab, made when first shown (it needs a
+    /// connection). Kept while the project is open, so switching tabs keeps
+    /// the album and selection.
+    picker: Option<Box<PickerView>>,
     /// Logical window size, which the project view lays its grid out by.
     window_size: iced::Size,
 }
@@ -70,7 +75,6 @@ enum Screen {
 
 enum Overlay {
     Connection(ConnectionView),
-    Picker(Box<PickerView>),
     Settings { ask_before_removing: bool },
 }
 
@@ -110,7 +114,6 @@ enum Message {
     DismissError,
     Project(project_view::Message),
     Connection(connection::Message),
-    Picker(picker::Message),
 }
 
 impl App {
@@ -138,6 +141,7 @@ impl App {
             overlay: None,
             error: None,
             close_anyway: false,
+            picker: None,
             window_size: WINDOW_SIZE,
         };
         (app, task)
@@ -212,7 +216,7 @@ impl App {
             Command::OpenProject => self.update(Message::OpenProject),
             Command::CloseProject => self.update_project(P::Close),
             Command::ImmichConnection => self.update(Message::ShowConnection),
-            Command::AddFromImmich => self.update_project(P::AddFromImmich),
+            Command::Immich => self.update_project(P::Shortcut(Shortcut::Tab(Tab::Immich))),
             Command::Organize => self.update_project(P::Shortcut(Shortcut::Tab(Tab::Organize))),
             Command::Captions => self.update_project(P::Shortcut(Shortcut::Tab(Tab::Captions))),
             Command::EditCaption => self.update_project(P::Shortcut(Shortcut::Caption)),
@@ -376,7 +380,11 @@ impl App {
             }
 
             Message::SavedConnection(result) => match result {
-                Ok(c) => self.immich = Some(c),
+                Ok(c) => {
+                    self.immich = Some(c);
+                    self.picker = None; // a new connection: start the tab afresh
+                    return self.ensure_picker();
+                }
                 Err(e) => {
                     self.error = Some(format!(
                         "Couldn't connect to Immich with the saved settings: {e}"
@@ -395,26 +403,14 @@ impl App {
                     return Task::none();
                 };
                 let (task, event) = view.update(msg);
+                let mut task = task.map(Message::Connection);
                 if let connection::Event::Connected(c) = event {
                     self.settings.server_url = Some(c.client.server_url().to_string());
                     self.immich = Some(c);
+                    self.picker = None;
+                    task = Task::batch([task, self.ensure_picker()]);
                 }
-                return task.map(Message::Connection);
-            }
-
-            Message::Picker(msg) => {
-                let Some(Overlay::Picker(view)) = &mut self.overlay else {
-                    return Task::none();
-                };
-                let (task, event) = view.update(msg);
-                match event {
-                    picker::Event::None => return task.map(Message::Picker),
-                    picker::Event::Cancel => self.overlay = None,
-                    picker::Event::Add(assets) => {
-                        self.overlay = None;
-                        return self.start_import(assets);
-                    }
-                }
+                return task;
             }
 
             Message::Imported {
@@ -425,6 +421,9 @@ impl App {
                 if let Screen::Project(view) = &mut self.screen {
                     if let Some(summary) = view.import_finished(&folder, name, result) {
                         self.error = Some(summary);
+                    }
+                    if let Some(picker) = &mut self.picker {
+                        picker.set_in_gallery(view.asset_ids());
                     }
                     // Thumbnails for what just arrived.
                     return view.load_pictures().map(Message::Project);
@@ -453,35 +452,61 @@ impl App {
                     new_title: String::new(),
                 };
                 self.overlay = None;
+                self.picker = None;
             }
             project_view::Message::ImmichSettings => {
                 return self.update(Message::ShowConnection);
             }
-            project_view::Message::AddFromImmich => {
-                let Some(c) = &self.immich else {
-                    return self.update(Message::ShowConnection);
-                };
-                let (picker, task) = PickerView::new(
-                    c.client.clone(),
-                    view.current_folder().to_string(),
-                    view.asset_ids(),
-                );
-                self.overlay = Some(Overlay::Picker(Box::new(picker)));
-                return task.map(Message::Picker);
-            }
+            project_view::Message::Picker(msg) => return self.update_picker(msg),
             msg => match view.update(msg) {
-                Ok(task) => return task.map(Message::Project),
+                // Showing the Immich tab may need its picker made.
+                Ok(task) => return Task::batch([task.map(Message::Project), self.ensure_picker()]),
                 Err(e) => self.error = Some(e),
             },
         }
         Task::none()
     }
 
+    fn update_picker(&mut self, msg: picker::Message) -> Task<Message> {
+        let Some(picker) = &mut self.picker else {
+            return Task::none();
+        };
+        let (task, event) = picker.update(msg);
+        let task = task.map(|m| Message::Project(project_view::Message::Picker(m)));
+        let then = match event {
+            picker::Event::None => Task::none(),
+            picker::Event::Add(assets) => {
+                picker.clear_selection();
+                self.start_import(assets)
+            }
+            picker::Event::Destination(folder) => {
+                self.update_project(project_view::Message::SelectFolder(folder))
+            }
+            picker::Event::ShowConnection => self.update(Message::ShowConnection),
+        };
+        Task::batch([task, then])
+    }
+
+    /// Makes the Immich tab's picker once that tab shows and there's a
+    /// connection.
+    fn ensure_picker(&mut self) -> Task<Message> {
+        let (Screen::Project(view), Some(c), None) = (&self.screen, &self.immich, &self.picker)
+        else {
+            return Task::none();
+        };
+        if view.tab() != project_view::Tab::Immich {
+            return Task::none();
+        }
+        let (picker, task) = PickerView::new(c.client.clone(), view.asset_ids());
+        self.picker = Some(Box::new(picker));
+        task.map(|m| Message::Project(project_view::Message::Picker(m)))
+    }
+
     fn start_import(&mut self, assets: Vec<Asset>) -> Task<Message> {
         let (Screen::Project(view), Some(c)) = (&mut self.screen, &self.immich) else {
             return Task::none();
         };
-        if assets.is_empty() || !view.editable() {
+        if assets.is_empty() || !view.editable() || view.importing() {
             return Task::none();
         }
         if let Err(e) = view.link_server(c.client.server_url()) {
@@ -526,6 +551,7 @@ impl App {
 
     fn show_project(&mut self, project: Project) -> Task<Message> {
         self.remember_project(Some(&project.root));
+        self.picker = None;
         let (mut view, error) = ProjectView::new(project);
         view.set_window_size(self.window_size);
         let task = view.load_pictures().map(Message::Project);
@@ -558,13 +584,22 @@ impl App {
             .padding(24)
             .center_x(Length::Fill)
             .into(),
-            Some(Overlay::Picker(v)) => v.view().map(Message::Picker),
             Some(Overlay::Settings {
                 ask_before_removing,
             }) => settings_pane(*ask_before_removing, self.immich.as_ref()),
             None => match &self.screen {
                 Screen::Welcome { new_title } => welcome(new_title, self.immich.as_ref()),
-                Screen::Project(v) => v.view(self.immich.is_some()).map(Message::Project),
+                Screen::Project(v) => {
+                    let picker = self
+                        .picker
+                        .as_ref()
+                        .filter(|_| v.tab() == project_view::Tab::Immich)
+                        .map(|p| {
+                            let (folders, current) = v.folder_choices();
+                            p.view(folders, current, v.editable() && !v.importing())
+                        });
+                    v.view(self.immich.is_some(), picker).map(Message::Project)
+                }
             },
         };
         // App-wide ⌘-keys, before text fields can type them. (On macOS the

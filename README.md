@@ -29,7 +29,7 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 
 | Keys | Organize | Captions |
 |---|---|---|
-| ⌘1 / ⌘2 | Organize / Captions tab (also while typing) | same |
+| ⌘1 / ⌘2 / ⌘3 | Organize / Captions / Immich tab (also while typing) | same |
 | ⌘E / ⌘D | Write the selected picture's caption / description (switches to Captions) | Jump to the caption / description |
 | Tab / Shift+Tab | Next / previous text field | same |
 | Arrows | Move the selection (↑/↓ by a row) | Previous / next picture |
@@ -44,7 +44,7 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 | Esc | Leave a text field | same |
 
 App-wide: ⌘N new project, ⌘O open project, ⌘W close project, ⌘, Settings,
-⇧⌘I add from Immich, ⌘Q quit (saves first). Everything is also in the menu
+⌘Q quit (saves first). Everything is also in the menu
 bar (in the window on Windows, where Settings is under File).
 
 **Settings** (⌘,): whether to ask before removing pictures, and the Immich

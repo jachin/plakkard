@@ -1,14 +1,16 @@
-//! The Immich asset picker: browse recent assets or an album, or run a smart
-//! search, and select photos/videos to add to the current folder.
+//! The Immich tab: browse recent assets or an album, or run a smart search,
+//! and select photos/videos to add to a folder of the gallery.
 
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::{
-    button, column, container, image, row, rule, scrollable, space, text, text_input,
+    button, column, container, image, pick_list, row, rule, scrollable, space, text, text_input,
 };
 use iced::{ContentFit, Element, Length, Task};
 
 use crate::immich::{Album, Asset, AssetPage, AssetQuery, AssetType, Client};
+
+use super::project_view::FolderChoice;
 
 const TILE: f32 = 132.0;
 
@@ -33,19 +35,22 @@ pub enum Message {
     SelectAll,
     ClearSelection,
     AddSelected,
-    Cancel,
+    /// The folder to add to was changed in the footer.
+    Destination(FolderChoice),
+    ShowConnection,
 }
 
 pub enum Event {
     None,
-    Cancel,
-    /// Add these assets, in the order shown.
+    /// Add these assets, in the order shown, to the current folder.
     Add(Vec<Asset>),
+    /// Make this folder the current one.
+    Destination(String),
+    ShowConnection,
 }
 
 pub struct PickerView {
     client: Client,
-    target_folder: String,
     albums: Option<Result<Vec<Album>, String>>,
     source: AssetQuery,
     search: String,
@@ -64,14 +69,9 @@ pub struct PickerView {
 }
 
 impl PickerView {
-    pub fn new(
-        client: Client,
-        target_folder: String,
-        in_gallery: HashSet<String>,
-    ) -> (Self, Task<Message>) {
+    pub fn new(client: Client, in_gallery: HashSet<String>) -> (Self, Task<Message>) {
         let mut view = Self {
             client,
-            target_folder,
             albums: None,
             source: AssetQuery::Recent,
             search: String::new(),
@@ -222,7 +222,10 @@ impl PickerView {
                     .collect();
                 return (Task::none(), Event::Add(picked));
             }
-            Message::Cancel => return (Task::none(), Event::Cancel),
+            Message::Destination(folder) => {
+                return (Task::none(), Event::Destination(folder.key));
+            }
+            Message::ShowConnection => return (Task::none(), Event::ShowConnection),
         };
         (task, Event::None)
     }
@@ -284,20 +287,36 @@ impl PickerView {
         self.selected.len() + extra
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    /// What's in the gallery changed (an import finished).
+    pub fn set_in_gallery(&mut self, in_gallery: HashSet<String>) {
+        self.in_gallery = in_gallery;
+    }
+
+    /// The selection went off to be imported.
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.selection_error = None;
+    }
+
+    /// `folders`: where the selection can go, `current` being where it goes.
+    /// `can_add`: the gallery can take more right now (editable, not
+    /// importing already).
+    pub fn view(
+        &self,
+        folders: Vec<FolderChoice>,
+        current: Option<FolderChoice>,
+        can_add: bool,
+    ) -> Element<'_, Message> {
         let n = self.selected.len();
-        let folder = if self.target_folder.is_empty() {
-            "the gallery root".to_string()
-        } else {
-            format!("“{}”", self.target_folder)
-        };
         let header = row![
-            text("Add from Immich").size(20),
             text_input("Smart search (e.g. “sunset on the lake”)", &self.search)
                 .on_input(Message::SearchChanged)
                 .on_submit(Message::SearchSubmit)
                 .width(Length::Fill),
             button("Search").on_press(Message::SearchSubmit),
+            button("Connection…")
+                .style(button::secondary)
+                .on_press(Message::ShowConnection),
         ]
         .spacing(10)
         .align_y(iced::Center);
@@ -322,11 +341,11 @@ impl PickerView {
                 .on_press_maybe((n > 0).then_some(Message::ClearSelection)),
             status,
             space::horizontal(),
-            button("Cancel")
-                .style(button::secondary)
-                .on_press(Message::Cancel),
-            button(text(format!("Add {n} to {folder}")))
-                .on_press_maybe((n > 0 && !self.selecting_all).then_some(Message::AddSelected)),
+            text("Add to").size(13),
+            pick_list(folders, current, Message::Destination).width(220),
+            button(text(format!("Add {n}"))).on_press_maybe(
+                (n > 0 && can_add && !self.selecting_all).then_some(Message::AddSelected)
+            ),
         ]
         .spacing(8)
         .align_y(iced::Center);
@@ -490,7 +509,7 @@ mod tests {
     fn picker(in_gallery: &[usize]) -> PickerView {
         let client = Client::new("http://127.0.0.1:9", "test-key").unwrap();
         let in_gallery = in_gallery.iter().map(|i| format!("a{i}")).collect();
-        PickerView::new(client, String::new(), in_gallery).0
+        PickerView::new(client, in_gallery).0
     }
 
     /// The answer to a page request (the request itself never runs in tests).

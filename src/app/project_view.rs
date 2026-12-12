@@ -82,8 +82,9 @@ pub enum Message {
     BreakLockConfirmed(bool),
     // Handled by the parent:
     Close,
-    AddFromImmich,
     ImmichSettings,
+    /// The Immich tab, whose picker the parent owns.
+    Picker(super::picker::Message),
 }
 
 enum LockState {
@@ -231,20 +232,37 @@ impl ProjectView {
 
     /// What the menu bar needs to know (see [`super::menu::enabled`]).
     pub fn menu_state(&self) -> super::menu::State {
+        // The selection isn't on screen on the Immich tab: leave it be.
+        let cards = self.tab != Tab::Immich && self.editable();
         super::menu::State {
             blocked: self.remove_dialog.is_some() || self.chooser.is_some(),
             project_open: true,
             editable: self.editable(),
-            can_move_earlier: self.can_move(-1),
-            can_move_later: self.can_move(1),
-            can_remove: self.editable() && !self.selected_pictures().is_empty(),
-            can_file: self.editable() && !self.selected_cards().is_empty(),
+            can_move_earlier: cards && self.can_move(-1),
+            can_move_later: cards && self.can_move(1),
+            can_remove: cards && !self.selected_pictures().is_empty(),
+            can_file: cards && !self.selected_cards().is_empty(),
         }
     }
 
     /// The Settings pane's "Ask before removing pictures".
     pub fn set_ask_before_removing(&mut self, ask: bool) {
         self.ask_before_removing = ask;
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    pub fn importing(&self) -> bool {
+        self.importing.is_some()
+    }
+
+    /// Every folder, for choosing one, and the current one among them.
+    pub fn folder_choices(&self) -> (Vec<FolderChoice>, Option<FolderChoice>) {
+        let folders = self.all_folders();
+        let current = folders.iter().find(|f| f.key == self.folder).cloned();
+        (folders, current)
     }
 
     pub fn current_folder(&self) -> &str {
@@ -362,7 +380,7 @@ impl ProjectView {
                 self.folder = key;
                 let first = match self.tab {
                     Tab::Captions => self.items_in_folder().into_iter().next(),
-                    Tab::Organize => None,
+                    Tab::Organize | Tab::Immich => None,
                 };
                 self.select_item(first);
                 self.grid_viewport = None;
@@ -744,8 +762,10 @@ impl ProjectView {
         let Named(named) = key.as_ref() else {
             return Ok(Task::none());
         };
-        if self.chooser.is_some() {
-            return Ok(Task::none()); // the chooser takes its own keys
+        if self.chooser.is_some() || self.tab == Tab::Immich {
+            // The chooser takes its own keys; the Immich tab has no
+            // selection of ours to act on.
+            return Ok(Task::none());
         }
         if self.remove_dialog.is_some() {
             return match named {
@@ -790,6 +810,7 @@ impl ProjectView {
             return Task::none();
         }
         match shortcut {
+            Shortcut::MoveToFolder if self.tab == Tab::Immich => Task::none(),
             Shortcut::MoveToFolder => self.open_chooser(),
             Shortcut::Tab(tab) => self.show_tab(tab),
             Shortcut::Caption => self.focus_field(Field::Caption),
@@ -1083,7 +1104,7 @@ impl ProjectView {
     /// them, or else the last one before them.
     fn next_after(&self, keys: &[String]) -> Option<String> {
         let around: Vec<String> = match self.tab {
-            Tab::Organize => self
+            Tab::Organize | Tab::Immich => self
                 .project
                 .children(&self.folder)
                 .iter()
@@ -1140,6 +1161,7 @@ impl ProjectView {
                     .unwrap_or((0.0, self.window.height - LIST_TOP));
                 scroll_into_view(list_id(), top, LIST_ROW, viewport)
             }
+            Tab::Immich => Task::none(),
         }
     }
 
@@ -1148,12 +1170,19 @@ impl ProjectView {
     }
 
     /// `connected`: whether there is a working Immich connection.
-    pub fn view(&self, connected: bool) -> Element<'_, Message> {
-        let body = match self.tab {
-            Tab::Organize => self.organize_view(),
-            Tab::Captions => self.captions_view(),
+    /// `immich`: the Immich tab's picker, when that tab shows and there is one.
+    pub fn view<'a>(
+        &'a self,
+        connected: bool,
+        immich: Option<Element<'a, super::picker::Message>>,
+    ) -> Element<'a, Message> {
+        let body = match (self.tab, immich) {
+            (Tab::Organize, _) => self.organize_view(),
+            (Tab::Captions, _) => self.captions_view(),
+            (Tab::Immich, Some(picker)) => picker.map(Message::Picker),
+            (Tab::Immich, None) => not_connected(connected),
         };
-        let screen = column![self.header(connected), rule::horizontal(1), body];
+        let screen = column![self.header(), rule::horizontal(1), body];
         let screen = Shortcuts::new(screen, |key, m| shortcut(key, m).map(Message::Shortcut));
         // Follow the pointer only while a press may become a drag.
         let mut screen = mouse_area(screen).on_release(Message::PointerReleased);
@@ -1273,7 +1302,7 @@ impl ProjectView {
         Shortcuts::new(dialog, chooser_key).into()
     }
 
-    fn header(&self, connected: bool) -> Element<'_, Message> {
+    fn header(&self) -> Element<'_, Message> {
         let status: Element<'_, Message> = match (&self.lock, &self.importing) {
             // A bar for more than a couple; a few go by quickly.
             (_, Some(p)) if p.total > 2 => row![
@@ -1332,20 +1361,16 @@ impl ProjectView {
             })
             .on_press(Message::ShowTab(tab))
         };
-        let can_add = connected && self.editable() && self.importing.is_none();
         row![
             text(&self.project.gallery.title).size(20),
             row![
                 tab("Organize", Tab::Organize, "1"),
-                tab("Captions", Tab::Captions, "2")
+                tab("Captions", Tab::Captions, "2"),
+                tab("Immich", Tab::Immich, "3"),
             ]
             .spacing(2),
             space::horizontal(),
             status,
-            button("Add from Immich…").on_press_maybe(can_add.then_some(Message::AddFromImmich)),
-            button("Immich…")
-                .style(button::secondary)
-                .on_press(Message::ImmichSettings),
             button("Save").on_press_maybe((self.dirty && self.editable()).then_some(Message::Save)),
             button("Close")
                 .style(button::secondary)
@@ -1469,7 +1494,7 @@ impl ProjectView {
         if children.is_empty() {
             return column![
                 toolbar,
-                text("This folder is empty. Use “Add from Immich…” to add photos and videos."),
+                text("This folder is empty. Use the Immich tab ({CMD}3) to add photos and videos."),
             ]
             .spacing(12)
             .into();
@@ -2004,6 +2029,8 @@ pub enum Tab {
     Organize,
     /// Writing captions and descriptions, with a large picture.
     Captions,
+    /// Choosing photos and videos in Immich to add.
+    Immich,
 }
 
 enum Picture {
@@ -2024,8 +2051,8 @@ impl From<Result<image::Handle, String>> for Picture {
 /// An entry in the Captions view's folder chooser.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FolderChoice {
-    key: String,
-    label: String,
+    pub key: String,
+    pub label: String,
 }
 
 impl std::fmt::Display for FolderChoice {
@@ -2076,6 +2103,7 @@ pub fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut>
         return match key.as_ref() {
             Character("1") => Some(Shortcut::Tab(Tab::Organize)),
             Character("2") => Some(Shortcut::Tab(Tab::Captions)),
+            Character("3") => Some(Shortcut::Tab(Tab::Immich)),
             Character("e") => Some(Shortcut::Caption),
             Character("d") => Some(Shortcut::Description),
             _ => None,
@@ -2100,6 +2128,22 @@ fn field_label<'a>(label: &'a str, key: &'static str) -> Element<'a, Message> {
     .spacing(6)
     .align_y(iced::Center)
     .into()
+}
+
+/// The Immich tab without a connection (or before its picker exists).
+fn not_connected<'a>(connected: bool) -> Element<'a, Message> {
+    let body: Element<'a, Message> = if connected {
+        text("Loading…").into()
+    } else {
+        column![
+            text("Connect to Immich to add photos and videos.").size(16),
+            button("Immich connection…").on_press(Message::ImmichSettings),
+        ]
+        .spacing(12)
+        .align_x(iced::Center)
+        .into()
+    };
+    center(body).into()
 }
 
 fn capitalize(s: &str) -> String {
@@ -2543,5 +2587,49 @@ mod tests {
         let (saved, report) = Project::open(&root).unwrap();
         assert!(report.added_folders.is_empty() && report.missing_items.is_empty());
         assert_eq!(saved.children(""), ["Day 2", "a.jpg", "Day 1"]);
+    }
+
+    #[test]
+    fn immich_tab_leaves_the_selection_alone() {
+        use keyboard::key::Named;
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            std::fs::write(root.join(name), b"").unwrap();
+            project.add_item("", name, Item::default());
+        }
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        send(&mut view, Message::SelectItem("a.jpg".into()));
+        send(&mut view, Message::PointerReleased);
+
+        let cmd3 = shortcut(&Key::Character("3".into()), Modifiers::COMMAND);
+        assert_eq!(cmd3, Some(Shortcut::Tab(Tab::Immich)));
+        send(&mut view, Message::Shortcut(cmd3.unwrap()));
+        assert_eq!(view.tab(), Tab::Immich);
+
+        // ⌫, ⌥→ and ⇧⌘M do nothing to the (hidden) selection here.
+        let state = view.menu_state();
+        assert!(!state.can_remove && !state.can_file && !state.can_move_later);
+        send(
+            &mut view,
+            Message::Key(Key::Named(Named::Backspace), Modifiers::empty()),
+        );
+        send(
+            &mut view,
+            Message::Key(Key::Named(Named::ArrowRight), Modifiers::ALT),
+        );
+        send(&mut view, Message::Shortcut(Shortcut::MoveToFolder));
+        assert!(view.remove_dialog.is_none() && view.chooser.is_none());
+        assert_eq!(view.project.children(""), ["a.jpg", "b.jpg"]);
+
+        // Back on Organize the selection is as it was.
+        send(&mut view, Message::Shortcut(Shortcut::Tab(Tab::Organize)));
+        assert_eq!(view.selected_pictures(), ["a.jpg"]);
     }
 }

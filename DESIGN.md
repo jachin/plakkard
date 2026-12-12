@@ -144,8 +144,13 @@ scans the project and:
 ## Adding assets from Immich
 
 - Each user stores their own Immich server URL and API key (key in keychain).
-- An Immich picker (search, albums, timeline) adds selected assets to the
-  current folder. Thumbnails come from Immich's thumbnail endpoint.
+- The Immich tab (search, albums, recent) adds selected assets to a folder,
+  chosen in its footer ("Add to"; it's the project's current folder, so
+  the other tabs follow it). Thumbnails come from Immich's thumbnail
+  endpoint. The tab's picker is owned by the app (it needs the
+  connection), made the first time the tab shows, and kept while the
+  project is open, so switching tabs keeps the album and selection. After
+  an import the selection clears and the new ones are marked "In gallery".
 - "Select all" takes everything in the album or search, not just what's
   loaded: it loads the remaining pages (60 at a time) first. Assets already
   in the gallery are left out. At most 1000 can be selected at once (picker
@@ -258,7 +263,7 @@ exiv2 to confirm compatibility with the blog script.
 
 ## UI notes (Iced)
 
-- Two tabs on the project screen:
+- Three tabs on the project screen (the third is Immich, above):
   - **Organize:** folder tree on the left; the folder's sub-folders and
     pictures as cards in gallery order (thumbnail, caption or "No caption yet",
     file name). Every card is the same size; the grid has as many columns as
@@ -276,7 +281,9 @@ exiv2 to confirm compatibility with the blog script.
   (Ctrl) adds or takes away one. One of them is the current card — the one
   the caption editor shows and the arrows move from.
 - Keyboard (⌘ is Ctrl on Windows/Linux):
-  - ⌘1 / ⌘2: Organize / Captions — even while typing. A wrapper widget
+  - ⌘1 / ⌘2 / ⌘3: Organize / Captions / Immich — even while typing.
+    On the Immich tab the gallery's selection isn't shown, so ⌫, ⌥←/→
+    and ⇧⌘M do nothing there. A wrapper widget
     (`app/shortcuts.rs`) takes these before text fields, which would
     otherwise insert the "1".
   - ⌘E / ⌘D: cursor to the end of the selected picture's caption /
