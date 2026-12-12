@@ -1,0 +1,409 @@
+//! A gallery project: a directory on disk (usually on a shared drive) holding
+//! media files in real folders plus a `gallery.json`. See DESIGN.md.
+
+pub mod gallery;
+pub mod lock;
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+pub use gallery::{GALLERY_FILE, GalleryFile, Item, join_key};
+
+/// File extensions (lower-case) that count as gallery items. After import,
+/// every photo is a JPEG and every video an MP4.
+const MEDIA_EXTENSIONS: &[&str] = &["jpg", "jpeg", "mp4"];
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error("{0} is not a gallery project (no {GALLERY_FILE})")]
+    NotAProject(PathBuf),
+    #[error("{0} already exists and is not empty")]
+    AlreadyExists(PathBuf),
+    #[error("gallery.json has format version {0}, newer than this app supports")]
+    UnsupportedVersion(u32),
+    #[error("gallery.json is invalid: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ReconcileReport {
+    /// Media files found on disk that had no entry (added with blank text).
+    pub added_items: Vec<String>,
+    /// Folders found on disk that had no entry.
+    pub added_folders: Vec<String>,
+    /// Entries in gallery.json whose file is gone.
+    pub missing_items: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Project {
+    pub root: PathBuf,
+    pub gallery: GalleryFile,
+    /// Item keys whose files are missing on disk (from the last reconcile).
+    pub missing: Vec<String>,
+}
+
+impl Project {
+    /// Creates a new project directory at `root` (which must not exist, or be
+    /// an empty directory) and writes an initial gallery.json.
+    pub fn create(root: &Path, title: &str) -> Result<Self, ProjectError> {
+        if root.exists() && fs::read_dir(root)?.next().is_some() {
+            return Err(ProjectError::AlreadyExists(root.to_path_buf()));
+        }
+        fs::create_dir_all(root)?;
+        let project = Self {
+            root: root.to_path_buf(),
+            gallery: GalleryFile::new(title),
+            missing: Vec::new(),
+        };
+        project.save()?;
+        Ok(project)
+    }
+
+    /// Opens an existing project and reconciles it with what is on disk.
+    pub fn open(root: &Path) -> Result<(Self, ReconcileReport), ProjectError> {
+        let path = root.join(GALLERY_FILE);
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return Err(ProjectError::NotAProject(root.to_path_buf()));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let gallery: GalleryFile = serde_json::from_slice(&bytes)?;
+        if gallery.format_version > gallery::FORMAT_VERSION {
+            return Err(ProjectError::UnsupportedVersion(gallery.format_version));
+        }
+        let mut project = Self {
+            root: root.to_path_buf(),
+            gallery,
+            missing: Vec::new(),
+        };
+        let report = project.reconcile()?;
+        Ok((project, report))
+    }
+
+    /// Writes gallery.json atomically.
+    pub fn save(&self) -> Result<(), ProjectError> {
+        let mut json = serde_json::to_vec_pretty(&self.gallery)?;
+        json.push(b'\n');
+        write_atomic(&self.root.join(GALLERY_FILE), &json)?;
+        Ok(())
+    }
+
+    /// Brings gallery.json in line with the folders and files on disk.
+    ///
+    /// Matches by path only for now; matching moved files by content hash is
+    /// still to do (DESIGN.md, "Reconciling with the filesystem").
+    pub fn reconcile(&mut self) -> io::Result<ReconcileReport> {
+        let mut report = ReconcileReport::default();
+        let mut seen_folders = Vec::new();
+        let mut seen_items = Vec::new();
+        self.reconcile_folder("", &mut report, &mut seen_folders, &mut seen_items)?;
+
+        self.gallery.folders.retain(|k, _| seen_folders.contains(k));
+        report.missing_items = self
+            .gallery
+            .items
+            .keys()
+            .filter(|k| !seen_items.contains(*k))
+            .cloned()
+            .collect();
+        self.missing = report.missing_items.clone();
+        Ok(report)
+    }
+
+    fn reconcile_folder(
+        &mut self,
+        key: &str,
+        report: &mut ReconcileReport,
+        seen_folders: &mut Vec<String>,
+        seen_items: &mut Vec<String>,
+    ) -> io::Result<()> {
+        seen_folders.push(key.to_string());
+        let mut dirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in fs::read_dir(self.path_of(key))? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue; // Non-UTF-8 names can't be keys; ignore them.
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                dirs.push(name);
+            } else if file_type.is_file() && is_media(&name) {
+                files.push(name);
+            }
+        }
+
+        let present: Vec<&String> = dirs.iter().chain(files.iter()).collect();
+        let folder = self.gallery.folders.entry(key.to_string()).or_default();
+        folder.order.retain(|n| present.contains(&n));
+        let mut new: Vec<String> = present
+            .into_iter()
+            .filter(|n| !folder.order.contains(n))
+            .cloned()
+            .collect();
+        new.sort_by_key(|n| n.to_lowercase());
+        folder.order.extend(new);
+
+        for name in files {
+            let item_key = join_key(key, &name);
+            if !self.gallery.items.contains_key(&item_key) {
+                self.gallery.items.insert(item_key.clone(), Item::default());
+                report.added_items.push(item_key.clone());
+            }
+            seen_items.push(item_key);
+        }
+        for name in dirs {
+            let child = join_key(key, &name);
+            if !self.gallery.folders.contains_key(&child) {
+                report.added_folders.push(child.clone());
+            }
+            self.reconcile_folder(&child, report, seen_folders, seen_items)?;
+        }
+        Ok(())
+    }
+
+    /// Absolute path of a project-relative key.
+    pub fn path_of(&self, key: &str) -> PathBuf {
+        key.split('/')
+            .filter(|s| !s.is_empty())
+            .fold(self.root.clone(), |p, s| p.join(s))
+    }
+
+    pub fn is_folder(&self, key: &str) -> bool {
+        self.gallery.folders.contains_key(key)
+    }
+
+    /// Ordered child names of a folder.
+    pub fn children(&self, folder: &str) -> &[String] {
+        self.gallery
+            .folders
+            .get(folder)
+            .map(|f| f.order.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Moves the child at `index` in `folder` by `delta` places.
+    /// Returns false if the move is out of range.
+    pub fn move_child(&mut self, folder: &str, index: usize, delta: isize) -> bool {
+        let Some(f) = self.gallery.folders.get_mut(folder) else {
+            return false;
+        };
+        let Some(target) = index.checked_add_signed(delta) else {
+            return false;
+        };
+        if index >= f.order.len() || target >= f.order.len() {
+            return false;
+        }
+        let name = f.order.remove(index);
+        f.order.insert(target, name);
+        true
+    }
+
+    /// Registers a file that is already on disk in `folder`, appending it to
+    /// the folder's order. Returns its key.
+    pub fn add_item(&mut self, folder: &str, file_name: &str, item: Item) -> String {
+        let key = join_key(folder, file_name);
+        self.gallery.items.insert(key.clone(), item);
+        let order = &mut self
+            .gallery
+            .folders
+            .entry(folder.to_string())
+            .or_default()
+            .order;
+        if !order.iter().any(|n| n == file_name) {
+            order.push(file_name.to_string());
+        }
+        key
+    }
+
+    /// Creates a sub-folder on disk and appends it to the parent's order.
+    pub fn create_folder(&mut self, parent: &str, name: &str) -> Result<String, ProjectError> {
+        let name = name.trim();
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\\']) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid folder name").into());
+        }
+        let key = join_key(parent, name);
+        fs::create_dir(self.path_of(&key))?;
+        self.gallery.folders.insert(key.clone(), Default::default());
+        self.gallery
+            .folders
+            .entry(parent.to_string())
+            .or_default()
+            .order
+            .push(name.to_string());
+        Ok(key)
+    }
+}
+
+fn is_media(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MEDIA_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Writes `bytes` to a temporary sibling of `path`, syncs it, then renames it
+/// over `path`, so a crash or dropped connection never leaves a half-written file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp_name = path
+        .file_name()
+        .expect("path has a file name")
+        .to_os_string();
+    tmp_name.push(".tmp");
+    let tmp = path.with_file_name(tmp_name);
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn touch(path: &Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+
+    #[test]
+    fn create_then_open_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut p = Project::create(&root, "Trip").unwrap();
+        p.gallery.description = "Hello ✨".into();
+        p.save().unwrap();
+
+        let (opened, report) = Project::open(&root).unwrap();
+        assert_eq!(opened.gallery.title, "Trip");
+        assert_eq!(opened.gallery.description, "Hello ✨");
+        assert_eq!(report, ReconcileReport::default());
+        assert!(!root.join("gallery.json.tmp").exists());
+    }
+
+    #[test]
+    fn create_refuses_non_empty_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(&dir.path().join("something.txt"));
+        assert!(matches!(
+            Project::create(dir.path(), "x"),
+            Err(ProjectError::AlreadyExists(_))
+        ));
+    }
+
+    #[test]
+    fn open_rejects_plain_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            Project::open(dir.path()),
+            Err(ProjectError::NotAProject(_))
+        ));
+    }
+
+    #[test]
+    fn reconcile_picks_up_new_files_and_folders_and_keeps_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let mut p = Project::create(&root, "p").unwrap();
+
+        touch(&root.join("Day 1/b.jpg"));
+        touch(&root.join("Day 1/a.MP4"));
+        touch(&root.join("Day 1/Sunset/c.jpeg"));
+        touch(&root.join("Day 1/notes.txt")); // not media
+        touch(&root.join("Day 1/.DS_Store")); // hidden
+
+        let report = p.reconcile().unwrap();
+        assert_eq!(report.added_folders, vec!["Day 1", "Day 1/Sunset"]);
+        assert_eq!(
+            report.added_items,
+            vec!["Day 1/a.MP4", "Day 1/b.jpg", "Day 1/Sunset/c.jpeg"]
+        );
+        assert_eq!(p.children(""), ["Day 1"]);
+        assert_eq!(p.children("Day 1"), ["a.MP4", "b.jpg", "Sunset"]);
+
+        // User reorders; a new file appears; order is preserved, new file appended.
+        assert!(p.move_child("Day 1", 2, -2));
+        touch(&root.join("Day 1/0-new.jpg"));
+        p.reconcile().unwrap();
+        assert_eq!(
+            p.children("Day 1"),
+            ["Sunset", "a.MP4", "b.jpg", "0-new.jpg"]
+        );
+    }
+
+    #[test]
+    fn reconcile_reports_missing_files_without_dropping_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let mut p = Project::create(&root, "p").unwrap();
+        touch(&root.join("a.jpg"));
+        p.reconcile().unwrap();
+        p.gallery.items.get_mut("a.jpg").unwrap().caption = "keep me".into();
+
+        fs::remove_file(root.join("a.jpg")).unwrap();
+        let report = p.reconcile().unwrap();
+        assert_eq!(report.missing_items, vec!["a.jpg"]);
+        assert!(p.children("").is_empty());
+        assert_eq!(p.gallery.items["a.jpg"].caption, "keep me");
+    }
+
+    #[test]
+    fn move_child_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let mut p = Project::create(&root, "p").unwrap();
+        p.create_folder("", "A").unwrap();
+        p.create_folder("", "B").unwrap();
+        assert!(!p.move_child("", 0, -1));
+        assert!(!p.move_child("", 1, 1));
+        assert!(p.move_child("", 1, -1));
+        assert_eq!(p.children(""), ["B", "A"]);
+    }
+
+    #[test]
+    fn add_item_appends_once_and_survives_reconcile() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let mut p = Project::create(&root, "p").unwrap();
+        p.create_folder("", "Day 1").unwrap();
+        touch(&root.join("Day 1/b.jpg"));
+        p.reconcile().unwrap();
+
+        touch(&root.join("Day 1/a.jpg"));
+        let item = Item {
+            caption: "added".into(),
+            ..Default::default()
+        };
+        assert_eq!(p.add_item("Day 1", "a.jpg", item.clone()), "Day 1/a.jpg");
+        p.add_item("Day 1", "a.jpg", item);
+        assert_eq!(p.children("Day 1"), ["b.jpg", "a.jpg"]);
+
+        p.reconcile().unwrap();
+        assert_eq!(p.children("Day 1"), ["b.jpg", "a.jpg"]);
+        assert_eq!(p.gallery.items["Day 1/a.jpg"].caption, "added");
+    }
+
+    #[test]
+    fn create_folder_rejects_bad_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        let mut p = Project::create(&root, "p").unwrap();
+        for bad in ["", "  ", ".hidden", "a/b", "a\\b"] {
+            assert!(
+                p.create_folder("", bad).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+    }
+}

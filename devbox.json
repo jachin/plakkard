@@ -1,0 +1,31 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.23.0/.schema/devbox.schema.json",
+  "packages": [
+    "rustc@latest",
+    "cargo@latest",
+    "clippy@latest",
+    "rustfmt@latest",
+    "libiconv@latest",
+    "ffmpeg-full@latest",
+    "exiv2@latest",
+    "resvg@latest"
+  ],
+  "shell": {
+    "scripts": {
+      "run": [
+        "cargo run"
+      ],
+      "test": [
+        "cargo test"
+      ],
+      "check": [
+        "cargo fmt --check",
+        "cargo clippy --all-targets -- -D warnings",
+        "cargo test"
+      ],
+      "icons": [
+        "scripts/icons.sh"
+      ]
+    }
+  }
+}

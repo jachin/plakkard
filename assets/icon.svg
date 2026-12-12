@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Plakkard app icon: the bottom of a Polaroid, with its name written
+       in the strip where people write captions. Source for every icon size;
+       regenerate with `devbox run icons`. -->
+  <defs>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fffdf8"/>
+      <stop offset="1" stop-color="#f1ebdf"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffcf7a"/>
+      <stop offset="0.55" stop-color="#f7955f"/>
+      <stop offset="1" stop-color="#e26a5e"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c85b62"/>
+      <stop offset="1" stop-color="#7c3f62"/>
+    </linearGradient>
+    <clipPath id="photo">
+      <rect x="230" y="170" width="564" height="380"/>
+    </clipPath>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- On a transparent background. The shadow sits on the outer group so it
+       falls straight down; the inner group tilts and enlarges the card. -->
+  <g filter="url(#shadow)">
+    <!-- The bottom of a Polaroid, cut straight across the photo. -->
+    <g transform="translate(512 500) scale(1.28) rotate(-5) translate(-512 -485)">
+      <path d="M196 170 H828 V790 Q828 800 818 800 H206 Q196 800 196 790 Z" fill="url(#paper)"/>
+
+      <!-- Bottom of a sunset photo. -->
+      <g clip-path="url(#photo)">
+        <rect x="230" y="170" width="564" height="380" fill="url(#sky)"/>
+        <circle cx="600" cy="400" r="88" fill="#fff0c4"/>
+        <path d="M230 430 C 330 360 420 380 500 420 C 580 455 680 370 794 400 L 794 550 L 230 550 Z"
+              fill="#8a4a74"/>
+        <path d="M230 480 C 340 430 450 470 540 455 C 640 440 720 470 794 455 L 794 550 L 230 550 Z"
+              fill="#4b2f55"/>
+        <rect x="230" y="505" width="564" height="45" fill="url(#water)"/>
+        <path d="M560 520 L 640 520 M575 535 L 625 535" stroke="#ffd9a0" stroke-width="6"
+              stroke-linecap="round" opacity="0.8"/>
+        <!-- Inner edge where the print meets the frame. -->
+        <rect x="230" y="170" width="564" height="380" fill="none" stroke="#000" stroke-opacity="0.12"
+              stroke-width="4"/>
+      </g>
+
+      <!-- "Plakkard", written by hand in the caption strip. -->
+      <g transform="translate(254 722) rotate(-2) scale(1.12)" fill="none" stroke="#1f3a6b"
+         stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+        <!-- P -->
+        <path d="M2 2 C 0 -40 1 -75 0 -108"/>
+        <path d="M0 -106 C 52 -116 66 -60 4 -54"/>
+        <!-- l -->
+        <path d="M74 -112 C 70 -70 68 -30 76 -2"/>
+        <!-- a -->
+        <path d="M142 -46 C 128 -62 96 -56 96 -26 C 96 2 128 2 140 -20"/>
+        <path d="M143 -56 C 142 -36 140 -16 145 -4 C 147 0 152 0 156 -3"/>
+        <!-- k -->
+        <path d="M172 -110 C 171 -70 169 -34 170 0"/>
+        <path d="M208 -58 L 172 -26 L 210 -2"/>
+        <!-- k -->
+        <path d="M230 -110 C 229 -70 227 -34 228 0"/>
+        <path d="M266 -58 L 230 -26 L 268 -2"/>
+        <!-- a -->
+        <path d="M334 -46 C 320 -62 288 -56 288 -26 C 288 2 320 2 332 -20"/>
+        <path d="M335 -56 C 334 -36 332 -16 337 -4 C 339 0 344 0 348 -3"/>
+        <!-- r -->
+        <path d="M362 -56 C 362 -36 361 -18 362 0"/>
+        <path d="M362 -28 C 368 -50 384 -60 402 -52"/>
+        <!-- d -->
+        <path d="M456 -46 C 442 -62 410 -56 410 -26 C 410 2 442 2 454 -20"/>
+        <path d="M459 -112 C 458 -70 456 -30 460 -5 C 462 0 467 0 471 -3"/>
+        <!-- underline flourish -->
+        <path d="M6 34 C 140 48 300 22 468 32" stroke-width="9"/>
+      </g>
+    </g>
+  </g>
+</svg>

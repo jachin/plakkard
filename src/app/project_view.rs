@@ -1,0 +1,1474 @@
+//! The main editing screen for an open project.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use futures_util::StreamExt;
+use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::{
+    button, column, container, image, mouse_area, pick_list, row, rule, scrollable, space, text,
+    text_editor, text_input,
+};
+use iced::{ContentFit, Element, Length, Size as WindowSize, Task, keyboard, mouse};
+
+/// How long after the last edit to save. Short enough that quitting soon after
+/// typing loses nothing; long enough not to write on every keystroke.
+const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+use crate::import::Imported;
+use crate::project::lock::{self, LockError, LockInfo, ProjectLock};
+use crate::project::{Item, Project, ProjectError, join_key};
+use crate::thumbs::{self, Size};
+
+use super::shortcuts::Shortcuts;
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    ShowTab(Tab),
+    SelectFolder(String),
+    SelectItem(String),
+    /// Double-clicked in Organize: open a folder, or write about a picture.
+    Open(String),
+    /// Previous (-1) or next (+1) picture in the Captions view.
+    Step(isize),
+    /// Move the selected card earlier (-1) or later (+1) in its folder.
+    MoveSelected(isize),
+    /// Return in the caption field: on to the next picture.
+    CaptionSubmitted,
+    /// A key press no text field used.
+    Key(keyboard::Key, keyboard::Modifiers),
+    /// Scroll offset and visible height of the Organize grid / Captions list.
+    GridScrolled(f32, f32),
+    ListScrolled(f32, f32),
+    ThumbLoaded(String, Result<image::Handle, String>),
+    PreviewLoaded(String, Result<image::Handle, String>),
+    CaptionChanged(String),
+    DescriptionEdited(text_editor::Action),
+    NewFolderNameChanged(String),
+    CreateFolder,
+    Save,
+    /// The save delay after edit number `.0` has passed.
+    SaveDue(u64),
+    Tick,
+    BreakLock,
+    BreakLockConfirmed(bool),
+    // Handled by the parent:
+    Close,
+    AddFromImmich,
+    ImmichSettings,
+}
+
+enum LockState {
+    /// We hold the lock and may edit.
+    Held(ProjectLock),
+    /// Someone else holds it (or it can't be read): read-only.
+    ReadOnly(Option<LockInfo>),
+}
+
+struct ImportProgress {
+    total: usize,
+    done: usize,
+    skipped: Vec<String>,
+    failures: Vec<(String, String)>,
+}
+
+pub struct ProjectView {
+    project: Project,
+    lock: LockState,
+    folder: String,
+    item: Option<String>,
+    caption: String,
+    description: text_editor::Content,
+    dirty: bool,
+    /// Counts edits, so a delayed save only runs if no edit came after it.
+    edits: u64,
+    new_folder_name: String,
+    importing: Option<ImportProgress>,
+    tab: Tab,
+    /// Thumbnails by item key, for the grid and the Captions list.
+    thumbs: HashMap<String, Picture>,
+    /// The large picture of one item, for the Captions view.
+    preview: Option<(String, Picture)>,
+    cache_dir: Option<PathBuf>,
+    /// Logical window size; the grid's columns follow from it.
+    window: WindowSize,
+    grid_viewport: Option<(f32, f32)>,
+    list_viewport: Option<(f32, f32)>,
+}
+
+impl ProjectView {
+    /// Wraps an opened project, taking the edit lock if it's free.
+    /// Returns the view plus a non-fatal error to show, if any.
+    pub fn new(project: Project) -> (Self, Option<String>) {
+        let mut error = None;
+        let lock = match ProjectLock::acquire(&project.root) {
+            Ok(lock) => LockState::Held(lock),
+            Err(LockError::Held(info)) => LockState::ReadOnly(Some(info)),
+            Err(LockError::Unreadable(_)) => LockState::ReadOnly(None),
+            Err(LockError::Io(e)) => {
+                error = Some(format!("Couldn't take the edit lock: {e}"));
+                LockState::ReadOnly(None)
+            }
+        };
+        let mut view = Self {
+            project,
+            lock,
+            folder: String::new(),
+            item: None,
+            caption: String::new(),
+            description: text_editor::Content::new(),
+            dirty: false,
+            edits: 0,
+            new_folder_name: String::new(),
+            importing: None,
+            tab: Tab::Organize,
+            thumbs: HashMap::new(),
+            preview: None,
+            cache_dir: thumbs::default_cache_dir(),
+            window: WindowSize::new(1200.0, 760.0),
+            grid_viewport: None,
+            list_viewport: None,
+        };
+        // Opening reconciles with disk; persist that if we're the editor.
+        if let Err(e) = view.persist_if_editable() {
+            error = Some(e);
+        }
+        (view, error)
+    }
+
+    pub fn title(&self) -> String {
+        let ro = if self.editable() { "" } else { " (read-only)" };
+        let dirty = if self.dirty { " •" } else { "" };
+        format!("{}{dirty}{ro}", self.project.gallery.title)
+    }
+
+    pub fn editable(&self) -> bool {
+        matches!(self.lock, LockState::Held(_))
+    }
+
+    pub fn current_folder(&self) -> &str {
+        &self.folder
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    /// Immich asset IDs already in this gallery.
+    pub fn asset_ids(&self) -> HashSet<String> {
+        self.project
+            .gallery
+            .items
+            .values()
+            .filter_map(|i| i.immich.as_ref().map(|l| l.asset_id.clone()))
+            .collect()
+    }
+
+    /// Records which Immich server this gallery's assets come from. Fails if
+    /// the gallery is already linked to a different server.
+    pub fn link_server(&mut self, server_url: &str) -> Result<(), String> {
+        match &self.project.gallery.immich {
+            Some(s) if s.server_url != server_url => Err(format!(
+                "This gallery's assets come from {}, but you're connected to {server_url}.",
+                s.server_url
+            )),
+            Some(_) => Ok(()),
+            None => {
+                self.project.gallery.immich = Some(crate::project::gallery::ImmichServer {
+                    server_url: server_url.to_string(),
+                });
+                self.dirty = true;
+                Ok(())
+            }
+        }
+    }
+
+    /// Starts tracking an import of `total` assets. `skipped` names assets
+    /// left out because they were already in the gallery.
+    pub fn begin_import(&mut self, total: usize, skipped: Vec<String>) {
+        self.importing = Some(ImportProgress {
+            total,
+            done: 0,
+            skipped,
+            failures: Vec::new(),
+        });
+    }
+
+    /// Records one finished import. When the last one finishes, saves and
+    /// returns a summary of failures, if any.
+    pub fn import_finished(
+        &mut self,
+        folder: &str,
+        name: String,
+        result: Result<Imported, String>,
+    ) -> Option<String> {
+        let progress = self.importing.as_mut()?;
+        progress.done += 1;
+        match result {
+            Ok(imported) => {
+                self.project
+                    .add_item(folder, &imported.file_name, imported.item);
+                self.dirty = true;
+            }
+            Err(e) => progress.failures.push((name, e)),
+        }
+        if progress.done < progress.total {
+            return None;
+        }
+        self.finish_import()
+    }
+
+    /// Ends the import (also used when everything was skipped), saving and
+    /// returning a summary if there's anything to report.
+    pub fn finish_import(&mut self) -> Option<String> {
+        let progress = self.importing.take()?;
+        let mut summary = Vec::new();
+        if let Err(e) = self.save_if_dirty() {
+            summary.push(format!("Saving the gallery failed: {e}"));
+        }
+        summary.extend(crate::import::summarize(
+            progress.total,
+            &progress.skipped,
+            &progress.failures,
+        ));
+        (!summary.is_empty()).then(|| summary.join("\n"))
+    }
+
+    /// Marks the project changed by an edit; it's saved [`SAVE_DELAY`] later.
+    fn touch(&mut self) {
+        self.dirty = true;
+        self.edits += 1;
+    }
+
+    pub fn update(&mut self, message: Message) -> Result<Task<Message>, String> {
+        let edits_before = self.edits;
+        let task = Task::batch([self.handle(message)?, self.load_pictures()]);
+        if self.edits == edits_before {
+            return Ok(task);
+        }
+        let edit = self.edits;
+        let save_later = Task::perform(async { tokio::time::sleep(SAVE_DELAY).await }, move |()| {
+            Message::SaveDue(edit)
+        });
+        Ok(Task::batch([task, save_later]))
+    }
+
+    fn handle(&mut self, message: Message) -> Result<Task<Message>, String> {
+        match message {
+            Message::ShowTab(tab) => return Ok(self.show_tab(tab)),
+            Message::SelectFolder(key) => {
+                self.folder = key;
+                let first = match self.tab {
+                    Tab::Captions => self.items_in_folder().into_iter().next(),
+                    Tab::Organize => None,
+                };
+                self.select_item(first);
+                self.grid_viewport = None;
+                self.list_viewport = None;
+            }
+            Message::SelectItem(key) => self.select_item(Some(key)),
+            Message::Open(key) => return Ok(self.open(key)),
+            Message::Step(delta) => return Ok(self.step(delta)),
+            Message::MoveSelected(delta) => return Ok(self.move_selected(delta)),
+            Message::CaptionSubmitted => return Ok(self.step(1)),
+            Message::Key(key, modifiers) => return Ok(self.on_key(key, modifiers)),
+            Message::GridScrolled(offset, height) => self.grid_viewport = Some((offset, height)),
+            Message::ListScrolled(offset, height) => self.list_viewport = Some((offset, height)),
+            Message::ThumbLoaded(key, result) => {
+                self.thumbs.insert(key, Picture::from(result));
+            }
+            Message::PreviewLoaded(key, result) => {
+                if self.preview.as_ref().is_some_and(|(k, _)| *k == key) {
+                    self.preview = Some((key, Picture::from(result)));
+                }
+            }
+            Message::CaptionChanged(c) if self.editable() => {
+                self.caption = c.clone();
+                if let Some(item) = self.current_item_mut() {
+                    item.caption = c;
+                    self.touch();
+                }
+            }
+            Message::DescriptionEdited(action) => {
+                let is_edit = action.is_edit();
+                if is_edit && !self.editable() {
+                    return Ok(Task::none());
+                }
+                self.description.perform(action);
+                if is_edit {
+                    let d = self.description.text();
+                    if let Some(item) = self.current_item_mut() {
+                        item.description = d;
+                        self.touch();
+                    }
+                }
+            }
+            Message::NewFolderNameChanged(n) => self.new_folder_name = n,
+            Message::CreateFolder if self.editable() => {
+                let name = std::mem::take(&mut self.new_folder_name);
+                self.project
+                    .create_folder(&self.folder, &name)
+                    .map_err(|e| format!("Couldn't create folder {name:?}: {e}"))?;
+                self.touch();
+            }
+            Message::Save => self
+                .save_if_dirty()
+                .map_err(|e| format!("Save failed: {e}"))?,
+            Message::SaveDue(edit) if edit == self.edits => self
+                .save_if_dirty()
+                .map_err(|e| format!("Autosave failed: {e}"))?,
+            Message::Tick => self.tick()?,
+            Message::BreakLock => {
+                let holder = match &self.lock {
+                    LockState::ReadOnly(Some(info)) => format!("{} on {}", info.user, info.host),
+                    _ => "an unknown user".into(),
+                };
+                return Ok(Task::perform(
+                    rfd::AsyncMessageDialog::new()
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_title("Break lock?")
+                        .set_description(format!(
+                            "This project is locked by {holder}. Only break the lock if you're sure \
+                             they are no longer editing — otherwise one of you will lose changes."
+                        ))
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show(),
+                    |r| Message::BreakLockConfirmed(r == rfd::MessageDialogResult::Yes),
+                ));
+            }
+            Message::BreakLockConfirmed(true) => {
+                lock::break_lock(&self.project.root).map_err(|e| e.to_string())?;
+                self.reopen()?;
+            }
+            _ => {}
+        }
+        Ok(Task::none())
+    }
+
+    fn tick(&mut self) -> Result<(), String> {
+        match &mut self.lock {
+            LockState::Held(lock) => match lock.heartbeat() {
+                Ok(()) => self
+                    .save_if_dirty()
+                    .map_err(|e| format!("Autosave failed: {e}")),
+                Err(e) => {
+                    let msg = format!(
+                        "Lost the edit lock ({e}). The project is now read-only; \
+                         unsaved changes were not written."
+                    );
+                    let info = match e {
+                        LockError::Held(info) => Some(info),
+                        _ => None,
+                    };
+                    self.lock = LockState::ReadOnly(info);
+                    Err(msg)
+                }
+            },
+            LockState::ReadOnly(info) => {
+                // Refresh, so a released or stale lock is noticed.
+                match lock::read(&self.project.root) {
+                    Ok(None) => self.reopen()?,
+                    Ok(Some(current)) => *info = Some(current),
+                    Err(_) => *info = None,
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Re-reads the project from disk and tries to take the lock.
+    fn reopen(&mut self) -> Result<(), String> {
+        let (project, _) = Project::open(&self.project.root).map_err(|e| e.to_string())?;
+        self.project = project;
+        self.lock = match ProjectLock::acquire(&self.project.root) {
+            Ok(lock) => LockState::Held(lock),
+            Err(LockError::Held(info)) => LockState::ReadOnly(Some(info)),
+            Err(_) => LockState::ReadOnly(None),
+        };
+        self.dirty = false;
+        if !self.project.is_folder(&self.folder) {
+            self.folder.clear();
+        }
+        let item = self.item.take();
+        self.select_item(item);
+        self.persist_if_editable()
+    }
+
+    fn persist_if_editable(&mut self) -> Result<(), String> {
+        if self.editable() {
+            self.project
+                .save()
+                .map_err(|e| format!("Save failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn save_if_dirty(&mut self) -> Result<(), ProjectError> {
+        if self.dirty && self.editable() {
+            self.project.save()?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+
+    fn select_item(&mut self, key: Option<String>) {
+        let item = key.as_ref().and_then(|k| self.project.gallery.items.get(k));
+        self.caption = item.map(|i| i.caption.clone()).unwrap_or_default();
+        self.description =
+            text_editor::Content::with_text(item.map(|i| i.description.as_str()).unwrap_or(""));
+        self.item =
+            key.filter(|k| self.project.gallery.items.contains_key(k) || self.project.is_folder(k));
+    }
+
+    /// The selection, if it's a picture (in Organize a folder card can be selected).
+    fn selected_picture(&self) -> Option<&String> {
+        self.item
+            .as_ref()
+            .filter(|k| self.project.gallery.items.contains_key(*k))
+    }
+
+    pub fn set_window_size(&mut self, size: WindowSize) {
+        self.window = size;
+    }
+
+    // ----- Keyboard and navigation -----
+
+    /// Key presses no text field used. While typing a caption, ↑/↓ still
+    /// arrive (a one-line field has no use for them); ←/→ and Shift+arrows
+    /// stay with the text. ⌘1/⌘2 come through [`tab_shortcut`] instead.
+    fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers) -> Task<Message> {
+        use keyboard::Key::Named;
+        use keyboard::key::Named as N;
+        if m.command() || m.alt() || m.control() {
+            return Task::none();
+        }
+        let Named(named) = key.as_ref() else {
+            return Task::none();
+        };
+        let columns = self.columns() as isize;
+        match (self.tab, named, m.shift()) {
+            (_, N::ArrowLeft, true) => self.move_selected(-1),
+            (_, N::ArrowRight, true) => self.move_selected(1),
+            (Tab::Organize, N::ArrowLeft, false) => self.move_selection(-1),
+            (Tab::Organize, N::ArrowRight, false) => self.move_selection(1),
+            (Tab::Organize, N::ArrowUp, false) => self.move_selection(-columns),
+            (Tab::Organize, N::ArrowDown, false) => self.move_selection(columns),
+            (Tab::Organize, N::Enter, false) => match self.item.clone() {
+                Some(key) => self.open(key),
+                None => Task::none(),
+            },
+            (Tab::Captions, N::ArrowUp | N::ArrowLeft, false) => self.step(-1),
+            (Tab::Captions, N::ArrowDown | N::ArrowRight, false) => self.step(1),
+            (Tab::Captions, N::Enter, false) => operation::focus(caption_id()),
+            _ => Task::none(),
+        }
+    }
+
+    fn show_tab(&mut self, tab: Tab) -> Task<Message> {
+        self.tab = tab;
+        if tab == Tab::Captions {
+            // Writing needs a picture: keep the selection if it is one, else the first.
+            let here = self.items_in_folder();
+            if !self.item.as_ref().is_some_and(|k| here.contains(k)) {
+                self.select_item(here.into_iter().next());
+            }
+        }
+        self.reveal_selection()
+    }
+
+    /// Opens a folder card, or a picture in Captions with the caption field ready.
+    fn open(&mut self, key: String) -> Task<Message> {
+        if self.project.is_folder(&key) {
+            self.folder = key;
+            self.select_item(None);
+            self.grid_viewport = None;
+            return operation::scroll_to(grid_id(), AbsoluteOffset { x: 0.0, y: 0.0 });
+        }
+        self.tab = Tab::Captions;
+        self.select_item(Some(key));
+        Task::batch([
+            self.reveal_selection(),
+            operation::focus(caption_id()),
+            operation::move_cursor_to_end(caption_id()),
+        ])
+    }
+
+    /// Organize: moves the selection by `delta` cards (±1, or ± a row).
+    fn move_selection(&mut self, delta: isize) -> Task<Message> {
+        let children = self.project.children(&self.folder);
+        if children.is_empty() {
+            return Task::none();
+        }
+        let last = children.len() as isize - 1;
+        let at = self.item.as_ref().and_then(|k| {
+            children
+                .iter()
+                .position(|c| join_key(&self.folder, c) == *k)
+        });
+        let to = match at {
+            None => 0,
+            Some(at) => (at as isize + delta).clamp(0, last),
+        };
+        let key = join_key(&self.folder, &children[to as usize]);
+        self.select_item(Some(key));
+        self.reveal_selection()
+    }
+
+    /// Captions: previous or next picture, keeping the caption field's focus.
+    fn step(&mut self, delta: isize) -> Task<Message> {
+        let items = self.items_in_folder();
+        let at = self
+            .item
+            .as_ref()
+            .and_then(|k| items.iter().position(|i| i == k));
+        if let Some(at) = at
+            && let Some(next) = at.checked_add_signed(delta).and_then(|i| items.get(i))
+        {
+            self.select_item(Some(next.clone()));
+            return Task::batch([
+                self.reveal_selection(),
+                operation::move_cursor_to_end(caption_id()),
+            ]);
+        }
+        Task::none()
+    }
+
+    /// Moves the selected card earlier or later in its folder.
+    fn move_selected(&mut self, delta: isize) -> Task<Message> {
+        if !self.editable() {
+            return Task::none();
+        }
+        let Some(key) = self.item.clone() else {
+            return Task::none();
+        };
+        let children = self.project.children(&self.folder);
+        let Some(index) = children
+            .iter()
+            .position(|c| join_key(&self.folder, c) == key)
+        else {
+            return Task::none();
+        };
+        if self.project.move_child(&self.folder, index, delta) {
+            self.touch();
+        }
+        self.reveal_selection()
+    }
+
+    /// Cards per row in the Organize grid, from the window width.
+    fn columns(&self) -> usize {
+        let width = self.window.width - SIDEBAR - GRID_CHROME;
+        (((width + GAP) / (CARD_WIDTH + GAP)).floor() as usize).max(1)
+    }
+
+    /// Scrolls the grid or list so the selection is in view.
+    fn reveal_selection(&self) -> Task<Message> {
+        let Some(key) = &self.item else {
+            return Task::none();
+        };
+        match self.tab {
+            Tab::Organize => {
+                let children = self.project.children(&self.folder);
+                let Some(i) = children
+                    .iter()
+                    .position(|c| join_key(&self.folder, c) == *key)
+                else {
+                    return Task::none();
+                };
+                let top = (i / self.columns()) as f32 * (CARD_HEIGHT + GAP);
+                let viewport = self
+                    .grid_viewport
+                    .unwrap_or((0.0, self.window.height - GRID_TOP));
+                scroll_into_view(grid_id(), top, CARD_HEIGHT, viewport)
+            }
+            Tab::Captions => {
+                let Some(i) = self.items_in_folder().iter().position(|k| k == key) else {
+                    return Task::none();
+                };
+                let top = i as f32 * (LIST_ROW + LIST_GAP);
+                let viewport = self
+                    .list_viewport
+                    .unwrap_or((0.0, self.window.height - LIST_TOP));
+                scroll_into_view(list_id(), top, LIST_ROW, viewport)
+            }
+        }
+    }
+
+    fn current_item_mut(&mut self) -> Option<&mut Item> {
+        self.project.gallery.items.get_mut(self.item.as_ref()?)
+    }
+
+    /// `connected`: whether there is a working Immich connection.
+    pub fn view(&self, connected: bool) -> Element<'_, Message> {
+        let body = match self.tab {
+            Tab::Organize => self.organize_view(),
+            Tab::Captions => self.captions_view(),
+        };
+        let screen = column![self.header(connected), rule::horizontal(1), body];
+        Shortcuts::new(screen, |key, m| tab_shortcut(key, m).map(Message::ShowTab)).into()
+    }
+
+    fn header(&self, connected: bool) -> Element<'_, Message> {
+        let status: Element<'_, Message> = match (&self.lock, &self.importing) {
+            (_, Some(p)) => text(format!("Adding {} of {}…", p.done + 1, p.total)).into(),
+            (LockState::Held(_), None) => text("Editing").into(),
+            (LockState::ReadOnly(info), None) => {
+                let (label, stale) = match info {
+                    Some(i) => (
+                        format!(
+                            "Read-only: locked by {} on {} since {}",
+                            i.user,
+                            i.host,
+                            i.acquired_at
+                                .with_timezone(&chrono::Local)
+                                .format("%b %-d %H:%M")
+                        ),
+                        i.is_stale(chrono::Utc::now()),
+                    ),
+                    None => ("Read-only: lock file is unreadable".into(), true),
+                };
+                row![
+                    text(label),
+                    button("Break lock…").on_press_maybe(stale.then_some(Message::BreakLock)),
+                ]
+                .spacing(8)
+                .into()
+            }
+        };
+        let tab = |label: &'static str, tab, shortcut: &'static str| {
+            button(
+                row![
+                    text(label),
+                    text(format!("{CMD}{shortcut}"))
+                        .size(11)
+                        .style(text::secondary)
+                ]
+                .spacing(6)
+                .align_y(iced::Center),
+            )
+            .style(if self.tab == tab {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .on_press(Message::ShowTab(tab))
+        };
+        let can_add = connected && self.editable() && self.importing.is_none();
+        row![
+            text(&self.project.gallery.title).size(20),
+            row![
+                tab("Organize", Tab::Organize, "1"),
+                tab("Captions", Tab::Captions, "2")
+            ]
+            .spacing(2),
+            space::horizontal(),
+            status,
+            button("Add from Immich…").on_press_maybe(can_add.then_some(Message::AddFromImmich)),
+            button("Immich…")
+                .style(button::secondary)
+                .on_press(Message::ImmichSettings),
+            button("Save").on_press_maybe((self.dirty && self.editable()).then_some(Message::Save)),
+            button("Close")
+                .style(button::secondary)
+                .on_press_maybe(self.importing.is_none().then_some(Message::Close)),
+        ]
+        .spacing(12)
+        .padding(10)
+        .align_y(iced::Center)
+        .into()
+    }
+
+    // ----- Organize -----
+
+    fn organize_view(&self) -> Element<'_, Message> {
+        row![
+            container(self.folder_tree()).width(240).padding(10),
+            rule::vertical(1),
+            container(self.grid()).width(Length::Fill).padding(10),
+        ]
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn folder_tree(&self) -> Element<'_, Message> {
+        let mut buttons = vec![self.folder_button("", "Gallery root", 0)];
+        self.collect_subfolders("", 1, &mut buttons);
+        let list = column(buttons).spacing(2);
+
+        let mut col = column![scrollable(list).height(Length::Fill)].spacing(8);
+        if self.editable() {
+            col = col.push(
+                row![
+                    text_input("New folder", &self.new_folder_name)
+                        .on_input(Message::NewFolderNameChanged)
+                        .on_submit(Message::CreateFolder),
+                    button("+").on_press(Message::CreateFolder),
+                ]
+                .spacing(4),
+            );
+        }
+        if !self.project.missing.is_empty() {
+            col =
+                col.push(text(format!("{} missing file(s)", self.project.missing.len())).size(12));
+        }
+        col.into()
+    }
+
+    /// Appends a button per sub-folder of `parent`, depth-first, in display order.
+    fn collect_subfolders<'a>(
+        &'a self,
+        parent: &str,
+        depth: u16,
+        out: &mut Vec<Element<'a, Message>>,
+    ) {
+        for name in self.project.children(parent) {
+            let key = join_key(parent, name);
+            if self.project.is_folder(&key) {
+                out.push(self.folder_button(&key, name, depth));
+                self.collect_subfolders(&key, depth + 1, out);
+            }
+        }
+    }
+
+    fn folder_button<'a>(&self, key: &str, label: &'a str, depth: u16) -> Element<'a, Message> {
+        let style = if self.folder == key {
+            button::primary
+        } else {
+            button::text
+        };
+        button(text(label))
+            .style(style)
+            .width(Length::Fill)
+            .padding([4, 8 + depth * 14])
+            .on_press(Message::SelectFolder(key.to_string()))
+            .into()
+    }
+
+    /// The current folder's sub-folders and pictures as fixed-size cards, in
+    /// gallery order, laid out in as many columns as the window allows (the
+    /// same count the arrow keys use).
+    fn grid(&self) -> Element<'_, Message> {
+        let children = self.project.children(&self.folder);
+        let items = self.items_in_folder();
+        let captioned = items
+            .iter()
+            .filter(|k| !self.project.gallery.items[*k].caption.trim().is_empty())
+            .count();
+        let selected_index = self.item.as_ref().and_then(|k| {
+            children
+                .iter()
+                .position(|c| join_key(&self.folder, c) == *k)
+        });
+        let can_move = self.editable() && selected_index.is_some();
+        let toolbar = row![
+            text(folder_label(&self.folder)).size(16),
+            text(format!(
+                "{} picture(s), {captioned} with a caption",
+                items.len()
+            ))
+            .size(12)
+            .style(text::secondary),
+            space::horizontal(),
+            text("Arrows select · Return opens · Shift+←/→ moves")
+                .size(12)
+                .style(text::secondary),
+            button(text("◀ Earlier").size(13))
+                .style(button::secondary)
+                .on_press_maybe(
+                    (can_move && selected_index > Some(0)).then_some(Message::MoveSelected(-1))
+                ),
+            button(text("Later ▶").size(13))
+                .style(button::secondary)
+                .on_press_maybe(
+                    (can_move && selected_index < Some(children.len().saturating_sub(1)))
+                        .then_some(Message::MoveSelected(1))
+                ),
+        ]
+        .spacing(10)
+        .align_y(iced::Center);
+
+        if children.is_empty() {
+            return column![
+                toolbar,
+                text("This folder is empty. Use “Add from Immich…” to add photos and videos."),
+            ]
+            .spacing(12)
+            .into();
+        }
+        let mut cards = children
+            .iter()
+            .map(|name| {
+                let key = join_key(&self.folder, name);
+                if self.project.is_folder(&key) {
+                    self.folder_card(key, name)
+                } else {
+                    self.picture_card(key, name)
+                }
+            })
+            .peekable();
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        while cards.peek().is_some() {
+            let chunk: Vec<_> = cards.by_ref().take(self.columns()).collect();
+            rows.push(row(chunk).spacing(GAP).into());
+        }
+        column![
+            toolbar,
+            scrollable(column(rows).spacing(GAP))
+                .id(grid_id())
+                .on_scroll(|v| Message::GridScrolled(v.absolute_offset().y, v.bounds().height))
+                .width(Length::Fill)
+                .height(Length::Fill),
+        ]
+        .spacing(12)
+        .into()
+    }
+
+    fn folder_card<'a>(&self, key: String, name: &'a str) -> Element<'a, Message> {
+        let selected = self.item.as_deref() == Some(key.as_str());
+        let count = self.project.children(&key).len();
+        let face = container(
+            column![
+                text("Folder").size(12).style(text::secondary),
+                text(name).size(16),
+                text(format!("{count} item(s)"))
+                    .size(12)
+                    .style(text::secondary),
+            ]
+            .spacing(4)
+            .align_x(iced::Center),
+        )
+        .center(THUMB)
+        .style(|t: &iced::Theme| container::Style {
+            background: Some(t.extended_palette().background.weak.color.into()),
+            border: iced::Border::default().rounded(4),
+            ..Default::default()
+        });
+        let hint = text("Double-click to open").size(11).style(text::secondary);
+        let card = container(column![face, hint].spacing(6))
+            .padding(8)
+            .width(CARD_WIDTH)
+            .height(CARD_HEIGHT)
+            .style(card_style(selected));
+        mouse_area(card)
+            .on_press(Message::SelectItem(key.clone()))
+            .on_double_click(Message::Open(key))
+            .interaction(mouse::Interaction::Pointer)
+            .into()
+    }
+
+    fn picture_card<'a>(&'a self, key: String, name: &'a str) -> Element<'a, Message> {
+        let item = &self.project.gallery.items[&key];
+        let selected = self.item.as_deref() == Some(key.as_str());
+        let caption = item.caption.trim();
+        let caption: Element<'_, Message> = if caption.is_empty() {
+            text("No caption yet")
+                .size(13)
+                .style(text::secondary)
+                .into()
+        } else {
+            text(truncate(caption, 60)).size(13).into()
+        };
+        let kind = if is_video(name) { " · video" } else { "" };
+        let card = container(
+            column![
+                self.picture(&key, THUMB, Size::Thumb),
+                // Fixed height (two lines), so every card is the same size.
+                container(caption).height(CAPTION_HEIGHT).clip(true),
+                text(format!("{name}{kind}"))
+                    .size(11)
+                    .style(text::secondary),
+            ]
+            .spacing(6),
+        )
+        .padding(8)
+        .width(CARD_WIDTH)
+        .height(CARD_HEIGHT)
+        .clip(true)
+        .style(card_style(selected));
+        mouse_area(card)
+            .on_press(Message::SelectItem(key.clone()))
+            .on_double_click(Message::Open(key))
+            .interaction(mouse::Interaction::Pointer)
+            .into()
+    }
+
+    /// The thumbnail or preview of `key`, centered in a `side`×`side` box.
+    fn picture(&self, key: &str, side: f32, size: Size) -> Element<'_, Message> {
+        let state = match size {
+            Size::Thumb => self.thumbs.get(key),
+            Size::Preview => self
+                .preview
+                .as_ref()
+                .filter(|(k, _)| k == key)
+                .map(|(_, p)| p),
+        };
+        let content: Element<'_, Message> = match state {
+            Some(Picture::Ready(handle)) => image(handle.clone())
+                .content_fit(ContentFit::Contain)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into(),
+            Some(Picture::Failed(e)) => text(format!("No picture: {e}"))
+                .size(12)
+                .style(text::danger)
+                .into(),
+            Some(Picture::Loading) | None => {
+                text("Loading…").size(12).style(text::secondary).into()
+            }
+        };
+        let boxed = container(content).style(|t: &iced::Theme| container::Style {
+            background: Some(t.extended_palette().background.weak.color.into()),
+            ..Default::default()
+        });
+        if side.is_finite() {
+            boxed.center(side).into()
+        } else {
+            boxed.center(Length::Fill).into()
+        }
+    }
+
+    // ----- Captions -----
+
+    fn captions_view(&self) -> Element<'_, Message> {
+        row![
+            container(self.caption_list()).width(280).padding(10),
+            rule::vertical(1),
+            container(self.picture_or_hint())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(10),
+            rule::vertical(1),
+            container(self.item_editor()).width(380).padding(10),
+        ]
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn picture_or_hint(&self) -> Element<'_, Message> {
+        match self.selected_picture() {
+            Some(key) => self.picture(key, f32::INFINITY, Size::Preview),
+            None => container(text("This folder has no pictures.").style(text::secondary))
+                .center(Length::Fill)
+                .into(),
+        }
+    }
+
+    /// The current folder's pictures, with a folder chooser above.
+    fn caption_list(&self) -> Element<'_, Message> {
+        let folders = self.all_folders();
+        let current = folders.iter().find(|f| f.key == self.folder).cloned();
+        let rows = self.items_in_folder().into_iter().map(|key| {
+            let item = &self.project.gallery.items[&key];
+            let name = key.rsplit('/').next().unwrap_or(&key).to_string();
+            let caption: Element<'_, Message> = if item.caption.trim().is_empty() {
+                text("No caption yet")
+                    .size(12)
+                    .style(text::secondary)
+                    .into()
+            } else {
+                text(truncate(item.caption.trim(), 60)).size(12).into()
+            };
+            let selected = self.item.as_deref() == Some(key.as_str());
+            button(
+                row![
+                    self.picture(&key, LIST_THUMB, Size::Thumb),
+                    column![text(name).size(13), caption].spacing(2),
+                ]
+                .spacing(8)
+                .align_y(iced::Center),
+            )
+            .style(if selected {
+                button::primary
+            } else {
+                button::text
+            })
+            .width(Length::Fill)
+            .height(LIST_ROW)
+            .clip(true)
+            .on_press(Message::SelectItem(key))
+            .into()
+        });
+        column![
+            pick_list(folders, current, |f: FolderChoice| Message::SelectFolder(
+                f.key
+            ))
+            .width(Length::Fill),
+            scrollable(column(rows).spacing(LIST_GAP))
+                .id(list_id())
+                .on_scroll(|v| Message::ListScrolled(v.absolute_offset().y, v.bounds().height))
+                .height(Length::Fill),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    fn item_editor(&self) -> Element<'_, Message> {
+        let Some(key) = self.selected_picture() else {
+            return text("Pick a folder with pictures on the left.").into();
+        };
+        let editable = self.editable();
+        let mut caption = text_input("Caption", &self.caption).id(caption_id());
+        if editable {
+            caption = caption
+                .on_input(Message::CaptionChanged)
+                .on_submit(Message::CaptionSubmitted);
+        }
+        let item = self.project.gallery.items.get(key);
+        let immich = match item.and_then(|i| i.immich.as_ref()) {
+            Some(link) => format!(
+                "From Immich: {} ({})",
+                link.original_file_name, link.asset_id
+            ),
+            None => "Not linked to an Immich asset".into(),
+        };
+        let conversion = match item.and_then(|i| i.conversion.as_deref()) {
+            Some("none") | None => String::new(),
+            Some(c) => format!("Converted: {c}"),
+        };
+        let items = self.items_in_folder();
+        let position = items.iter().position(|k| k == key).unwrap_or(0);
+        let nav = row![
+            button("◀ Previous")
+                .style(button::secondary)
+                .on_press_maybe((position > 0).then_some(Message::Step(-1))),
+            space::horizontal(),
+            text(format!("{} of {}", position + 1, items.len())).size(13),
+            space::horizontal(),
+            button("Next ▶")
+                .style(button::secondary)
+                .on_press_maybe((position + 1 < items.len()).then_some(Message::Step(1))),
+        ]
+        .align_y(iced::Center);
+        column![
+            nav,
+            text(key.as_str()).size(16),
+            text(immich).size(12).style(text::secondary),
+            text(conversion).size(12).style(text::secondary),
+            text("Caption").size(13),
+            caption,
+            text("Description").size(13),
+            text_editor(&self.description)
+                .placeholder("Description")
+                .on_action(Message::DescriptionEdited)
+                .height(Length::Fill),
+            text(
+                "↑/↓: previous/next picture, also while typing a caption · Return: next · \
+                 Esc leaves a text field · Shift+←/→ moves the picture"
+            )
+            .size(11)
+            .style(text::secondary),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    // ----- Helpers -----
+
+    /// Keys of the pictures (not sub-folders) directly in the current folder, in order.
+    fn items_in_folder(&self) -> Vec<String> {
+        self.project
+            .children(&self.folder)
+            .iter()
+            .map(|name| join_key(&self.folder, name))
+            .filter(|key| self.project.gallery.items.contains_key(key))
+            .collect()
+    }
+
+    /// Every folder, depth-first in display order, for the Captions folder chooser.
+    fn all_folders(&self) -> Vec<FolderChoice> {
+        fn walk(view: &ProjectView, parent: &str, out: &mut Vec<FolderChoice>) {
+            for name in view.project.children(parent) {
+                let key = join_key(parent, name);
+                if view.project.is_folder(&key) {
+                    out.push(FolderChoice {
+                        label: folder_label(&key),
+                        key: key.clone(),
+                    });
+                    walk(view, &key, out);
+                }
+            }
+        }
+        let mut out = vec![FolderChoice {
+            key: String::new(),
+            label: folder_label(""),
+        }];
+        walk(self, "", &mut out);
+        out
+    }
+
+    /// Starts loading any thumbnails the current folder still needs, and the
+    /// large picture when the Captions view shows one.
+    pub fn load_pictures(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+
+        let wanted: Vec<String> = self
+            .items_in_folder()
+            .into_iter()
+            .filter(|k| !self.thumbs.contains_key(k))
+            .collect();
+        if !wanted.is_empty() {
+            let jobs: Vec<(String, PathBuf)> = wanted
+                .into_iter()
+                .map(|k| {
+                    self.thumbs.insert(k.clone(), Picture::Loading);
+                    let path = self.project.path_of(&k);
+                    (k, path)
+                })
+                .collect();
+            let cache = self.cache_dir.clone();
+            let stream = futures_util::stream::iter(jobs)
+                .map(move |(key, path)| {
+                    let cache = cache.clone();
+                    async move {
+                        let result = thumbs::load(path, Size::Thumb, cache).await;
+                        (key, result.map(image::Handle::from_bytes))
+                    }
+                })
+                .buffered(THUMB_CONCURRENCY);
+            tasks.push(Task::run(stream, |(key, result)| {
+                Message::ThumbLoaded(key, result)
+            }));
+        }
+
+        if self.tab == Tab::Captions
+            && let Some(key) = self.selected_picture()
+            && self.preview.as_ref().is_none_or(|(k, _)| k != key)
+        {
+            let key = key.clone();
+            self.preview = Some((key.clone(), Picture::Loading));
+            let path = self.project.path_of(&key);
+            let cache = self.cache_dir.clone();
+            tasks.push(Task::perform(
+                async move {
+                    let result = thumbs::load(path, Size::Preview, cache).await;
+                    result.map(image::Handle::from_bytes)
+                },
+                move |result| Message::PreviewLoaded(key.clone(), result),
+            ));
+        }
+        Task::batch(tasks)
+    }
+}
+
+/// How many thumbnails to make at once.
+const THUMB_CONCURRENCY: usize = 4;
+/// The square a grid card's thumbnail fits in.
+const THUMB: f32 = 180.0;
+const CARD_WIDTH: f32 = THUMB + 16.0;
+/// Room for two lines of caption under a thumbnail.
+const CAPTION_HEIGHT: f32 = 36.0;
+/// Padding 8 + thumbnail + 6 + caption + 6 + file name (~15) + 8.
+const CARD_HEIGHT: f32 = 8.0 + THUMB + 6.0 + CAPTION_HEIGHT + 6.0 + 15.0 + 8.0;
+/// Space between cards, both ways.
+const GAP: f32 = 12.0;
+/// Organize: folder tree width plus its divider.
+const SIDEBAR: f32 = 241.0;
+/// Organize: grid padding (2 × 10) plus room for the scroll bar.
+const GRID_CHROME: f32 = 36.0;
+/// Organize: window height above and below the grid's scroll area.
+const GRID_TOP: f32 = 125.0;
+/// Captions list: row height, thumbnail size, gap, and height around the list.
+const LIST_ROW: f32 = 68.0;
+const LIST_THUMB: f32 = 56.0;
+const LIST_GAP: f32 = 2.0;
+const LIST_TOP: f32 = 120.0;
+
+/// How the platform's command key is written in shortcut hints.
+const CMD: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl+"
+};
+
+fn grid_id() -> iced::widget::Id {
+    iced::widget::Id::new("grid")
+}
+
+fn list_id() -> iced::widget::Id {
+    iced::widget::Id::new("caption-list")
+}
+
+fn caption_id() -> iced::widget::Id {
+    iced::widget::Id::new("caption")
+}
+
+/// Scrolls `id` the least amount that shows the band from `top` to
+/// `top + height`, given its current `(offset, visible height)`.
+fn scroll_into_view<T>(
+    id: iced::widget::Id,
+    top: f32,
+    height: f32,
+    (offset, visible): (f32, f32),
+) -> Task<T> {
+    let y = if top < offset {
+        top
+    } else if top + height > offset + visible {
+        top + height - visible
+    } else {
+        return Task::none();
+    };
+    operation::scroll_to(id, AbsoluteOffset { x: 0.0, y })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    /// Adding and arranging pictures, with thumbnails.
+    Organize,
+    /// Writing captions and descriptions, with a large picture.
+    Captions,
+}
+
+enum Picture {
+    Loading,
+    Ready(image::Handle),
+    Failed(String),
+}
+
+impl From<Result<image::Handle, String>> for Picture {
+    fn from(result: Result<image::Handle, String>) -> Self {
+        match result {
+            Ok(handle) => Picture::Ready(handle),
+            Err(e) => Picture::Failed(e),
+        }
+    }
+}
+
+/// An entry in the Captions view's folder chooser.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderChoice {
+    key: String,
+    label: String,
+}
+
+impl std::fmt::Display for FolderChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+/// ⌘1 / ⌘2 (Ctrl elsewhere): the Organize / Captions tab. Taken before any
+/// text field sees the key (see [`Shortcuts`]), so they work while typing.
+/// Not with Alt: AltGr, which types characters on many keyboards, arrives as
+/// Ctrl+Alt on Windows.
+pub fn tab_shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Tab> {
+    if !m.command() || m.alt() {
+        return None;
+    }
+    match key.as_ref() {
+        keyboard::Key::Character("1") => Some(Tab::Organize),
+        keyboard::Key::Character("2") => Some(Tab::Captions),
+        _ => None,
+    }
+}
+
+fn folder_label(key: &str) -> String {
+    if key.is_empty() {
+        "Gallery root".into()
+    } else {
+        key.replace('/', " / ")
+    }
+}
+
+fn is_video(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".mp4")
+}
+
+/// `s` cut to at most `max` characters, with an ellipsis if cut.
+fn truncate(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => format!("{}…", s[..i].trim_end()),
+        None => s.to_string(),
+    }
+}
+
+fn card_style(selected: bool) -> impl Fn(&iced::Theme) -> container::Style {
+    move |t: &iced::Theme| {
+        let palette = t.extended_palette();
+        container::Style {
+            background: Some(if selected {
+                palette.primary.weak.color.scale_alpha(0.25).into()
+            } else {
+                palette.background.base.color.into()
+            }),
+            border: iced::Border {
+                color: if selected {
+                    palette.primary.base.color
+                } else {
+                    palette.background.strong.color
+                },
+                // Same width either way, so selecting never shifts anything.
+                width: 2.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved_caption(root: &std::path::Path) -> String {
+        let (project, _) = Project::open(root).unwrap();
+        project.gallery.items["a.jpg"].caption.clone()
+    }
+
+    #[test]
+    fn saves_once_edits_settle() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+
+        let (mut view, error) = ProjectView::new(project);
+        assert_eq!(error, None);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+
+        let _ = view.update(Message::CaptionChanged("Sun".into())).unwrap();
+        let _ = view
+            .update(Message::CaptionChanged("Sunset".into()))
+            .unwrap();
+        // The delay from the first keystroke ends, but another came after it.
+        let _ = view.update(Message::SaveDue(1)).unwrap();
+        assert_eq!(saved_caption(&root), "");
+        assert!(view.dirty);
+
+        // The delay from the last keystroke ends: now it's written.
+        let _ = view.update(Message::SaveDue(2)).unwrap();
+        assert_eq!(saved_caption(&root), "Sunset");
+        assert!(!view.dirty);
+    }
+
+    #[test]
+    fn captions_tab_walks_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            std::fs::write(root.join(name), b"").unwrap();
+            project.add_item("", name, Item::default());
+        }
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+
+        send(&mut view, Message::ShowTab(Tab::Captions));
+        assert_eq!(
+            view.item.as_deref(),
+            Some("a.jpg"),
+            "first picture, not the folder"
+        );
+        assert!(matches!(&view.preview, Some((k, _)) if k == "a.jpg"));
+
+        send(&mut view, Message::Step(1));
+        assert_eq!(view.item.as_deref(), Some("b.jpg"));
+        send(&mut view, Message::Step(1));
+        assert_eq!(view.item.as_deref(), Some("b.jpg"), "stays on the last one");
+
+        // An empty folder has nothing to write about.
+        send(&mut view, Message::SelectFolder("Day 1".into()));
+        assert_eq!(view.item, None);
+    }
+
+    #[test]
+    fn keyboard_moves_selection_reorders_and_switches_tabs() {
+        use keyboard::key::Named;
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for name in ["a", "b", "c", "d", "e", "f", "g"] {
+            let file = format!("{name}.jpg");
+            std::fs::write(root.join(&file), b"").unwrap();
+            project.add_item("", &file, Item::default());
+        }
+        let (mut view, _) = ProjectView::new(project);
+        view.set_window_size(WindowSize::new(900.0, 700.0));
+        assert_eq!(view.columns(), 3);
+
+        // As in the app: ⌘1/⌘2 go through `tab_shortcut`, other keys to `Key`.
+        let press = |view: &mut ProjectView, key: Key, m: Modifiers| {
+            let _ = match tab_shortcut(&key, m) {
+                Some(tab) => view.update(Message::ShowTab(tab)),
+                None => view.update(Message::Key(key, m)),
+            }
+            .unwrap();
+        };
+        let arrow = |n| Key::Named(n);
+        let none = Modifiers::empty();
+
+        press(&mut view, arrow(Named::ArrowDown), none);
+        assert_eq!(
+            view.item.as_deref(),
+            Some("a.jpg"),
+            "first key selects the first card"
+        );
+        press(&mut view, arrow(Named::ArrowRight), none);
+        press(&mut view, arrow(Named::ArrowDown), none);
+        assert_eq!(
+            view.item.as_deref(),
+            Some("e.jpg"),
+            "down is one row of three"
+        );
+        press(&mut view, arrow(Named::ArrowDown), none);
+        assert_eq!(
+            view.item.as_deref(),
+            Some("g.jpg"),
+            "stops at the last card"
+        );
+
+        press(&mut view, arrow(Named::ArrowLeft), Modifiers::SHIFT);
+        assert_eq!(
+            view.project.children(""),
+            [
+                "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg", "g.jpg", "f.jpg"
+            ]
+        );
+        assert_eq!(
+            view.item.as_deref(),
+            Some("g.jpg"),
+            "the moved card stays selected"
+        );
+        assert!(view.dirty);
+
+        press(&mut view, Key::Character("2".into()), Modifiers::COMMAND);
+        assert_eq!(view.tab, Tab::Captions);
+        assert_eq!(
+            view.item.as_deref(),
+            Some("g.jpg"),
+            "selection carries over"
+        );
+        press(&mut view, arrow(Named::ArrowUp), none);
+        assert_eq!(view.item.as_deref(), Some("e.jpg"));
+
+        press(&mut view, Key::Character("1".into()), Modifiers::COMMAND);
+        assert_eq!(view.tab, Tab::Organize);
+        assert_eq!(view.item.as_deref(), Some("e.jpg"), "and back again");
+    }
+
+    #[test]
+    fn tab_shortcuts_are_command_digits_only() {
+        use keyboard::{Key, Modifiers};
+        let one = Key::Character("1".into());
+        assert_eq!(tab_shortcut(&one, Modifiers::COMMAND), Some(Tab::Organize));
+        assert_eq!(
+            tab_shortcut(&Key::Character("2".into()), Modifiers::COMMAND),
+            Some(Tab::Captions)
+        );
+        // Plain "1" is typing; ⌘C must still reach text fields; AltGr types.
+        assert_eq!(tab_shortcut(&one, Modifiers::empty()), None);
+        assert_eq!(
+            tab_shortcut(&Key::Character("c".into()), Modifiers::COMMAND),
+            None
+        );
+        assert_eq!(
+            tab_shortcut(&one, Modifiers::COMMAND | Modifiers::ALT),
+            None
+        );
+    }
+}

@@ -1,0 +1,294 @@
+# Plakkard — Design
+
+A cross-platform desktop app for assembling **galleries** of photos and videos
+pulled from [Immich](https://immich.app), adding a **caption** and a
+**description** to each item, and exporting the result as a ZIP whose files
+carry that text as standard metadata. The ZIP is consumed by an existing
+script that turns it into a blog gallery.
+
+## Why a standalone app, not an Immich plugin
+
+Immich's v3 plugin system (Extism/WASM) only adds workflow triggers, filters
+and actions. It can't add data models (galleries, nested folders), UI screens,
+or custom exports. Immich also has a single `description` field per asset, no
+caption, and no nested albums. So the app keeps its own data and uses Immich
+only as a source of assets via its REST API.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Form factor | Desktop app, cross-platform (macOS, Windows, Linux) |
+| Language / UI | Rust, [Iced](https://iced.rs) frontend |
+| Collaboration | Projects live on a shared network drive; one editor at a time via a lock file |
+| Project format | A plain directory (`Name.gallery/`) — **not** a zip. The zip is the export. |
+| Folders | Gallery folders *are* filesystem folders inside the project |
+| Assets | Downloaded from Immich **when added**, and **converted on import**: every photo becomes a JPEG, every video an MP4 |
+| Photo conversion | JPEG originals copied as-is; everything else uses Immich's full-size JPEG rendition (server setting required) |
+| Immich link | Each item records server URL, asset ID and checksum, for future write-back |
+| Text per item | Caption **and** description, stored per gallery item |
+| Order | Significant — for items within a folder and folders within a parent |
+| Live Photos | Still image only; motion part is never downloaded |
+| Motion photos (Android) | Embedded video trailer dropped during conversion |
+| Photo metadata | Exif in the JPEG: caption → `Exif.Image.ImageDescription`, description → `Exif.Photo.UserComment` |
+| Video metadata | XMP sidecar (+ embedded copy in the MP4), see below |
+| Write-back to Immich | Not now; the stored link makes it possible later |
+
+## Crates and external tools
+
+| Need | Choice | Notes |
+|---|---|---|
+| GUI | `iced` | Elm-style architecture; async work via `Task` |
+| Immich API | Hand-written client on `reqwest` + `serde` | No official Rust SDK; we need ~10 endpoints. Types checked against Immich's OpenAPI spec. |
+| Async runtime | `tokio` | |
+| Secrets | `keyring` | Immich API key in the OS keychain |
+| Zip | `zip` | |
+| JPEG Exif write | `little_exif` (to verify: `UserComment` charset prefix support) | Fallback: build the APP1 segment ourselves with `img-parts` |
+| XMP (sidecars, MP4 embed) | `xmp_toolkit` (Adobe XMP Toolkit bindings) | Builds C++ from source; supports MP4/MOV embedding |
+| Image decode/encode | `image` (JPEG only: rotation fix-ups, thumbnails) | Format conversion is done by Immich, see *Converting photos* |
+| Video | `ffmpeg` binary, invoked as a subprocess | Located on `PATH` or a configured path; bundling later |
+
+## Project layout
+
+```
+Lake Trip 2026.gallery/        ← on the network drive
+  gallery.json                 ← source of truth for text, order, Immich links
+  .lock                        ← present while someone is editing
+  Day 1/
+    IMG_0412.jpg
+    IMG_0415.mp4
+    Sunset/
+      IMG_0420.jpg
+  Day 2/
+    ...
+```
+
+- Every media file in a project is a JPEG or an MP4.
+- Files in the project are never modified after import. Text lives in
+  `gallery.json` while editing and is written into files only at export.
+- Files keep their (converted) original names; reordering never renames anything.
+- Filename collisions inside one folder get a suffix (`IMG_0412 (2).jpg`).
+  This matters more after conversion: `IMG_0415.HEIC` and `IMG_0415.MOV`
+  could both want `IMG_0415.*`, but their extensions still differ.
+
+### `gallery.json` (sketch)
+
+```jsonc
+{
+  "formatVersion": 1,
+  "title": "Lake Trip 2026",
+  "description": "…",
+  "immich": { "serverUrl": "https://photos.example.com" },
+  "folders": {
+    // key = path relative to project root ("" = root)
+    "":             { "order": ["Day 1", "Day 2"] },
+    "Day 1":        { "order": ["IMG_0412.jpg", "IMG_0415.mp4", "Sunset"] },
+    "Day 1/Sunset": { "order": ["IMG_0420.jpg"] }
+  },
+  "items": {
+    // key = file path relative to project root
+    "Day 1/IMG_0412.jpg": {
+      "caption": "Morning on the dock",
+      "description": "Longer text…",
+      "immich": {
+        "assetId": "6f1c…",
+        "checksum": "sha1-base64…",       // of the Immich original
+        "originalFileName": "IMG_0412.HEIC"
+      },
+      "conversion": "heic→jpeg",           // or "none"
+      "addedBy": "jachin",
+      "addedAt": "2026-12-11T21:30:00Z"
+    }
+  }
+}
+```
+
+Saved atomically: write `gallery.json.tmp`, then rename over the original.
+
+### Reconciling with the filesystem
+
+Folders can be changed outside the app (Finder/Explorer). On open, the app
+scans the project and:
+
+1. Matches files to entries by relative path.
+2. For unmatched entries, matches by a content hash of the project file
+   (stored alongside the entry) and updates the entry's key.
+3. Files with no entry appear with blank text, appended to their folder's order.
+4. Entries with no file are shown as **missing** rather than silently dropped.
+
+## Locking
+
+- Opening a project for editing creates `.lock` with exclusive-create
+  semantics (`OpenOptions::create_new`), containing
+  `{ user, host, pid, acquiredAt, heartbeatAt }`.
+- The holder refreshes `heartbeatAt` about every 30 s.
+- Edits are saved about 2 s after the last change, and when the window is
+  closed (the lock is released then too). If that save fails, the window stays
+  open with the error; closing again quits without saving. Cmd+Q on macOS skips
+  this, but at most the last 2 s of typing is lost, and the leftover lock is
+  reclaimed on the next open (see below).
+- Anyone else gets a read-only view showing who holds the lock.
+- A lock whose heartbeat is older than a few minutes is **stale**; the app
+  offers to break it (with confirmation).
+- A lock left by **your own** user on **this** machine whose process no longer
+  runs (a crash, or Cmd+Q, which on macOS exits without cleanup) is reclaimed
+  silently on open. Locks from other machines are never judged this way: we
+  can't see their processes.
+- The last open project is remembered in the user's settings and reopened at
+  startup; closing a project yourself forgets it. An unreachable project
+  (drive not mounted) is reported and still remembered.
+- The lock is released on close. Good enough for a small team taking turns,
+  not a concurrent-editing system.
+
+## Adding assets from Immich
+
+- Each user stores their own Immich server URL and API key (key in keychain).
+- An Immich picker (search, albums, timeline) adds selected assets to the
+  current folder. Thumbnails come from Immich's thumbnail endpoint.
+- Each asset is downloaded, converted (below), and written into the folder.
+  Import runs as a background job with per-item progress and errors.
+- Live Photos: only the still asset is downloaded; `livePhotoVideoId` is ignored.
+- Collaborators need Immich access only to *add* assets. Viewing, editing text,
+  reordering and exporting work from the project alone.
+
+### Converting photos → JPEG
+
+- **JPEG originals are copied byte-for-byte** — no recompression.
+- Everything else (HEIC, PNG, WebP, RAW, …) uses **Immich's full-size
+  conversion** (`GET /assets/{id}/thumbnail?size=fullsize`). Immich already
+  converts these with libvips, which handles HEIC and RAW far better than
+  any Rust decoder. No image codecs are needed in the app.
+- **Server requirement:** an Immich admin must enable full-size image
+  generation and set its format to JPEG (Administration → Settings → Image
+  Settings). Non-admin users can't read that setting, so the app checks each
+  response instead:
+  - `Content-Type` must be `image/jpeg` (rejects a WebP setting);
+  - dimensions must match the original's `exifInfo.exifImageWidth/Height`
+    (allowing for rotation), which catches a fallback to the smaller preview.
+  - On failure the item is not added, and the error explains which server
+    setting to change.
+- Orientation: if the received JPEG still carries an `Orientation` other
+  than 1, the pixels are rotated and `Orientation` set to 1.
+- Immich's rendition carries little or no original metadata, so the app
+  writes it from the asset's `exifInfo`: capture date/time and offset, GPS,
+  camera make/model, lens.
+- Android motion photo trailers are not carried over.
+- Default JPEG quality ~90; full resolution.
+
+### Converting videos → MP4
+
+- Target: **H.264 video + AAC audio in MP4**, `+faststart`, for the widest
+  browser support.
+- If the original is already H.264/AAC: **remux only** (`-c copy`), no quality loss.
+- Otherwise (e.g. iPhone HEVC `.MOV`): re-encode with `ffmpeg` (x264, CRF 20,
+  preset medium, original resolution and frame rate). Audio is copied if it's
+  already AAC, else encoded to AAC 192k. Hardware encoders (VideoToolbox,
+  NVENC, QSV) are a later speed-up.
+- Only the first video and first audio stream are kept (iPhone metadata
+  tracks are dropped).
+- Work happens in a local temp folder; only the finished MP4 is copied to the
+  (network) project folder.
+- **HDR**: iPhone videos are often 10-bit HLG/Dolby Vision. Encoding those to
+  8-bit H.264 without tone mapping gives washed-out colour, so HDR sources are
+  tone-mapped to SDR (`zscale` + `tonemap`, which needs an ffmpeg built with zimg).
+- Capture date and GPS (`creation_time`, `location`) are carried over; the
+  location is read from `com.apple.quicktime.location.ISO6709` or `location`.
+
+## Export
+
+A background job with progress. It produces `<Gallery title>.zip`:
+
+```
+Lake Trip 2026/
+  gallery.json
+  01 - Day 1/
+    001 - IMG_0412.jpg
+    002 - IMG_0415.mp4
+    002 - IMG_0415.mp4.xmp
+    003 - Sunset/
+      001 - IMG_0420.jpg
+  02 - Day 2/
+    ...
+```
+
+- Ordering is encoded as zero-padded number prefixes on files and folders.
+  Prefixes can be switched off.
+- Each file is copied to a temp location, metadata is written there, and it
+  is added to the zip. Project files are untouched.
+
+### Photos — embedded Exif
+
+| Field | Tag (exiv2 naming) | Notes |
+|---|---|---|
+| Caption | `Exif.Image.ImageDescription` | Written as UTF-8 (spec says ASCII; UTF-8 is common practice) |
+| Description | `Exif.Photo.UserComment` | 8-byte charset prefix set explicitly: `ASCII` if pure ASCII, else `UNICODE` |
+
+### Videos — XMP
+
+Each MP4 gets an **XMP sidecar** named with the full filename
+(`IMG_0415.mp4.xmp`).
+
+| Field | XMP properties |
+|---|---|
+| Caption | `Xmp.tiff.ImageDescription` (mirrors photo tag), `Xmp.dc.title` |
+| Description | `Xmp.exif.UserComment` (mirrors photo tag), `Xmp.dc.description` |
+
+The `tiff`/`exif` properties let the blog script read videos with the same
+field names as photos (exiv2 reads `.xmp` files directly). The `dc` properties
+are what Lightroom, digiKam and most photo managers show.
+
+The same text is also embedded in the MP4 (on by default, can be switched
+off): XMP in the file, plus QuickTime `title` / `description`. This is a
+backup in case a video is separated from its sidecar.
+
+### Verification
+
+After writing, the export reads each file (or sidecar) back and checks that
+the caption and description round-trip exactly, including non-ASCII text.
+Mismatches are reported per file. Integration tests also read results with
+exiv2 to confirm compatibility with the blog script.
+
+## UI notes (Iced)
+
+- Two tabs on the project screen:
+  - **Organize:** folder tree on the left; the folder's sub-folders and
+    pictures as cards in gallery order (thumbnail, caption or "No caption yet",
+    file name). Every card is the same size; the grid has as many columns as
+    the window width allows. Click selects; double-click opens (a folder, or
+    a picture in Captions); Earlier/Later in the toolbar reorder.
+  - **Captions:** folder chooser and the folder's pictures on the left, the
+    picture large in the middle, caption/description editor with
+    Previous/Next on the right.
+- Thumbnails (360 px) and previews (2048 px) are made from the gallery files
+  (photos with the `image` crate, upright per Exif orientation; videos as one
+  ffmpeg frame) and cached in the OS cache folder, keyed by path, size and
+  modification time — never written to the shared project.
+- The selection is shared by both tabs.
+- Keyboard (⌘ is Ctrl on Windows/Linux):
+  - ⌘1 / ⌘2: Organize / Captions — even while typing. A wrapper widget
+    (`app/shortcuts.rs`) takes these before text fields, which would
+    otherwise insert the "1".
+  - Organize: arrows move the selection (↑/↓ by a row), Return opens,
+    Shift+←/→ moves the selected card earlier/later.
+  - Captions: ↑/↓ (and ←/→ outside a text field) previous/next picture —
+    ↑/↓ also while typing a caption; Return in the caption field goes to the
+    next picture; Esc leaves a text field; Shift+←/→ reorders.
+  - Shortcuts only see keys no text field used, so typing is never hijacked.
+- Iced has no built-in drag-and-drop reordering; Earlier/Later buttons and
+  Shift+arrows for now, drag reordering as a custom widget later.
+- Iced has no video player widget (the community one pulls in GStreamer).
+  Videos show a poster frame; "Play" opens the file in the OS default player.
+
+## Open questions
+
+- **ffmpeg:** require it installed (with zimg for HDR tone mapping), or bundle
+  it per platform? Bundling a GPL build (x264) has licensing obligations.
+- **Video size:** keep original resolution, or cap it (e.g. 1080p) for the blog?
+- **Blog script library:** if it uses exiv2/pyexiv2/gexiv2, mirror its reads
+  in the verification tests.
+
+## Later
+
+- Send descriptions (and captions) back to Immich using the stored asset IDs.
+- Optionally mirror a gallery as a (flattened) Immich album.
+- Bundle ffmpeg; drag-and-drop reordering.

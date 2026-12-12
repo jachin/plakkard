@@ -1,0 +1,542 @@
+//! The Iced application shell: the welcome screen, the open project, and the
+//! Immich connection and picker overlays.
+
+mod connection;
+mod icon;
+mod picker;
+mod project_view;
+mod shortcuts;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use iced::widget::{button, column, container, row, rule, scrollable, text, text_input};
+use iced::{Element, Length, Subscription, Task, Theme};
+
+use crate::immich::Asset;
+use crate::import::{self, Imported};
+use crate::project::{Project, lock};
+use crate::settings::Settings;
+use connection::{Connected, ConnectionView};
+use picker::PickerView;
+use project_view::ProjectView;
+
+const WINDOW_SIZE: iced::Size = iced::Size::new(1200.0, 760.0);
+
+/// How many assets to download at once during an import.
+const IMPORT_CONCURRENCY: usize = 3;
+
+/// How long to wait for the last project's drive before giving up at startup.
+/// A disconnected network share can otherwise stall for a minute or more.
+const REOPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub fn run() -> iced::Result {
+    iced::application(App::new, App::update, App::view)
+        .title(App::title)
+        .subscription(App::subscription)
+        .theme(|_: &App| Theme::Light)
+        .window(iced::window::Settings {
+            size: WINDOW_SIZE,
+            icon: icon::window_icon(),
+            // We save and release the lock first; see `Message::CloseRequested`.
+            exit_on_close_request: false,
+            ..Default::default()
+        })
+        .run()
+}
+
+struct App {
+    settings: Settings,
+    immich: Option<Connected>,
+    screen: Screen,
+    overlay: Option<Overlay>,
+    error: Option<String>,
+    /// Saving failed on the last close request; the next one quits anyway.
+    close_anyway: bool,
+    /// Logical window size, which the project view lays its grid out by.
+    window_size: iced::Size,
+}
+
+enum Screen {
+    Welcome { new_title: String },
+    Project(Box<ProjectView>),
+}
+
+enum Overlay {
+    Connection(ConnectionView),
+    Picker(Box<PickerView>),
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    NewTitleChanged(String),
+    CreateProject,
+    CreateLocationPicked(Option<PathBuf>),
+    OpenProject,
+    OpenLocationPicked(Option<PathBuf>),
+    ShowConnection,
+    CloseOverlay,
+    SavedConnection(Result<Connected, String>),
+    /// Sent once at startup, when the event loop is running.
+    SetDockIcon,
+    /// The user closed the window.
+    CloseRequested,
+    /// A key press that no widget used (shortcuts).
+    Key(iced::keyboard::Key, iced::keyboard::Modifiers),
+    Resized(iced::Size),
+    /// The last project's folder was checked at startup (`Err` if unreachable).
+    ReopenChecked(PathBuf, Result<(), String>),
+    Imported {
+        folder: String,
+        name: String,
+        result: Result<Imported, String>,
+    },
+    DismissError,
+    Project(project_view::Message),
+    Connection(connection::Message),
+    Picker(picker::Message),
+}
+
+impl App {
+    fn new() -> (Self, Task<Message>) {
+        let settings = Settings::load();
+        let task = connection::connect_saved(&settings)
+            .map(|t| t.map(Message::SavedConnection))
+            .unwrap_or_else(Task::none);
+        let reopen = settings
+            .last_project
+            .clone()
+            .map(|path| {
+                Task::perform(check_reachable(path.clone()), move |r| {
+                    Message::ReopenChecked(path.clone(), r)
+                })
+            })
+            .unwrap_or_else(Task::none);
+        let task = Task::batch([Task::done(Message::SetDockIcon), task, reopen]);
+        let app = Self {
+            settings,
+            immich: None,
+            screen: Screen::Welcome {
+                new_title: String::new(),
+            },
+            overlay: None,
+            error: None,
+            close_anyway: false,
+            window_size: WINDOW_SIZE,
+        };
+        (app, task)
+    }
+
+    fn title(&self) -> String {
+        match &self.screen {
+            Screen::Welcome { .. } => "Plakkard".into(),
+            Screen::Project(v) => format!("{} — Plakkard", v.title()),
+        }
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let close = iced::window::close_requests().map(|_| Message::CloseRequested);
+        let resize = iced::window::resize_events().map(|(_, size)| Message::Resized(size));
+        // Keys no widget used. (⌘1/⌘2 are taken earlier, by `Shortcuts`.)
+        let keys = iced::keyboard::listen().filter_map(|event| match event {
+            iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+                Some(Message::Key(key, modifiers))
+            }
+            _ => None,
+        });
+        let heartbeat = match &self.screen {
+            Screen::Project(_) => iced::time::every(lock::HEARTBEAT_INTERVAL)
+                .map(|_| Message::Project(project_view::Message::Tick)),
+            Screen::Welcome { .. } => Subscription::none(),
+        };
+        Subscription::batch([close, resize, keys, heartbeat])
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::DismissError => {
+                self.error = None;
+                self.close_anyway = false;
+            }
+            Message::Key(key, modifiers) => {
+                // Shortcuts belong to the project screen, not to an open dialog.
+                if self.overlay.is_none() && matches!(self.screen, Screen::Project(_)) {
+                    return self.update_project(project_view::Message::Key(key, modifiers));
+                }
+            }
+            Message::Resized(size) => {
+                self.window_size = size;
+                if let Screen::Project(view) = &mut self.screen {
+                    view.set_window_size(size);
+                }
+            }
+            Message::CloseRequested => {
+                if let Screen::Project(view) = &mut self.screen
+                    && !self.close_anyway
+                    && let Err(e) = view.save_if_dirty()
+                {
+                    self.close_anyway = true;
+                    self.error = Some(format!(
+                        "Couldn't save your changes: {e}\n\
+                         Close the window again to quit without saving them."
+                    ));
+                    return Task::none();
+                }
+                // Drop the project before exiting: that releases the edit lock.
+                // It stays remembered, so it reopens next time.
+                self.screen = Screen::Welcome {
+                    new_title: String::new(),
+                };
+                return iced::exit();
+            }
+            Message::SetDockIcon => icon::set_dock_icon(),
+
+            Message::NewTitleChanged(t) => {
+                if let Screen::Welcome { new_title } = &mut self.screen {
+                    *new_title = t;
+                }
+            }
+            Message::CreateProject => {
+                let Screen::Welcome { new_title } = &self.screen else {
+                    return Task::none();
+                };
+                let name = format!("{}.gallery", new_title.trim());
+                return Task::perform(
+                    async move {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Create gallery project")
+                            .set_file_name(name)
+                            .save_file()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::CreateLocationPicked,
+                );
+            }
+            Message::CreateLocationPicked(Some(path)) => {
+                let Screen::Welcome { new_title } = &self.screen else {
+                    return Task::none();
+                };
+                let title = new_title.trim().to_string();
+                match Project::create(&path, &title) {
+                    Ok(project) => return self.show_project(project),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
+            Message::OpenProject => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Open gallery project")
+                            .pick_folder()
+                            .await
+                            .map(|h| h.path().to_path_buf())
+                    },
+                    Message::OpenLocationPicked,
+                );
+            }
+            Message::OpenLocationPicked(Some(path)) => match Project::open(&path) {
+                Ok((project, _report)) => return self.show_project(project),
+                Err(e) => self.error = Some(e.to_string()),
+            },
+            Message::CreateLocationPicked(None) | Message::OpenLocationPicked(None) => {}
+
+            Message::ReopenChecked(path, result) => {
+                // The user may have opened something else while we waited.
+                if !matches!(self.screen, Screen::Welcome { .. }) {
+                    return Task::none();
+                }
+                // Keep remembering it on failure: the drive may just not be mounted yet.
+                match result.and_then(|()| Project::open(&path).map_err(|e| e.to_string())) {
+                    Ok((project, _report)) => return self.show_project(project),
+                    Err(e) => {
+                        self.error = Some(format!(
+                            "Couldn't reopen the last gallery, {}: {e}",
+                            path.display()
+                        ))
+                    }
+                }
+            }
+
+            Message::SavedConnection(result) => match result {
+                Ok(c) => self.immich = Some(c),
+                Err(e) => {
+                    self.error = Some(format!(
+                        "Couldn't connect to Immich with the saved settings: {e}"
+                    ))
+                }
+            },
+            Message::ShowConnection => {
+                self.overlay = Some(Overlay::Connection(ConnectionView::new(
+                    &self.settings,
+                    self.immich.as_ref(),
+                )));
+            }
+            Message::CloseOverlay => self.overlay = None,
+            Message::Connection(msg) => {
+                let Some(Overlay::Connection(view)) = &mut self.overlay else {
+                    return Task::none();
+                };
+                let (task, event) = view.update(msg);
+                if let connection::Event::Connected(c) = event {
+                    self.settings.server_url = Some(c.client.server_url().to_string());
+                    self.immich = Some(c);
+                }
+                return task.map(Message::Connection);
+            }
+
+            Message::Picker(msg) => {
+                let Some(Overlay::Picker(view)) = &mut self.overlay else {
+                    return Task::none();
+                };
+                let (task, event) = view.update(msg);
+                match event {
+                    picker::Event::None => return task.map(Message::Picker),
+                    picker::Event::Cancel => self.overlay = None,
+                    picker::Event::Add(assets) => {
+                        self.overlay = None;
+                        return self.start_import(assets);
+                    }
+                }
+            }
+
+            Message::Imported {
+                folder,
+                name,
+                result,
+            } => {
+                if let Screen::Project(view) = &mut self.screen {
+                    if let Some(summary) = view.import_finished(&folder, name, result) {
+                        self.error = Some(summary);
+                    }
+                    // Thumbnails for what just arrived.
+                    return view.load_pictures().map(Message::Project);
+                }
+            }
+
+            Message::Project(msg) => return self.update_project(msg),
+        }
+        Task::none()
+    }
+
+    fn update_project(&mut self, msg: project_view::Message) -> Task<Message> {
+        let Screen::Project(view) = &mut self.screen else {
+            return Task::none();
+        };
+        match msg {
+            project_view::Message::Close => {
+                if let Err(e) = view.save_if_dirty() {
+                    self.error = Some(format!("Couldn't save before closing: {e}"));
+                    return Task::none();
+                }
+                // Closing on purpose means "don't bring this back next time".
+                self.remember_project(None);
+                // Dropping the view drops the lock, which releases it.
+                self.screen = Screen::Welcome {
+                    new_title: String::new(),
+                };
+                self.overlay = None;
+            }
+            project_view::Message::ImmichSettings => {
+                return self.update(Message::ShowConnection);
+            }
+            project_view::Message::AddFromImmich => {
+                let Some(c) = &self.immich else {
+                    return self.update(Message::ShowConnection);
+                };
+                let (picker, task) = PickerView::new(
+                    c.client.clone(),
+                    view.current_folder().to_string(),
+                    view.asset_ids(),
+                );
+                self.overlay = Some(Overlay::Picker(Box::new(picker)));
+                return task.map(Message::Picker);
+            }
+            msg => match view.update(msg) {
+                Ok(task) => return task.map(Message::Project),
+                Err(e) => self.error = Some(e),
+            },
+        }
+        Task::none()
+    }
+
+    fn start_import(&mut self, assets: Vec<Asset>) -> Task<Message> {
+        let (Screen::Project(view), Some(c)) = (&mut self.screen, &self.immich) else {
+            return Task::none();
+        };
+        if assets.is_empty() || !view.editable() {
+            return Task::none();
+        }
+        if let Err(e) = view.link_server(c.client.server_url()) {
+            self.error = Some(e);
+            return Task::none();
+        }
+        // Don't add the same Immich asset twice (e.g. when retrying a failed import).
+        let existing = view.asset_ids();
+        let (assets, skipped): (Vec<Asset>, Vec<Asset>) =
+            assets.into_iter().partition(|a| !existing.contains(&a.id));
+        let skipped = skipped.into_iter().map(|a| a.original_file_name).collect();
+        view.begin_import(assets.len(), skipped);
+        if assets.is_empty() {
+            self.error = view.finish_import();
+            return Task::none();
+        }
+
+        let folder = view.current_folder().to_string();
+        let dest_dir = view.project().path_of(&folder);
+        let client = c.client.clone();
+        let user = whoami::username().unwrap_or_else(|_| "unknown".into());
+
+        let stream = futures_util::stream::iter(assets)
+            .map(move |asset| {
+                let client = client.clone();
+                let dest_dir = dest_dir.clone();
+                let user = user.clone();
+                async move {
+                    let result = import::import_asset(&client, &asset, &dest_dir, &user)
+                        .await
+                        .map_err(|e| e.to_string());
+                    (asset.original_file_name, result)
+                }
+            })
+            .buffered(IMPORT_CONCURRENCY);
+        Task::run(stream, move |(name, result)| Message::Imported {
+            folder: folder.clone(),
+            name,
+            result,
+        })
+    }
+
+    fn show_project(&mut self, project: Project) -> Task<Message> {
+        self.remember_project(Some(&project.root));
+        let (mut view, error) = ProjectView::new(project);
+        view.set_window_size(self.window_size);
+        let task = view.load_pictures().map(Message::Project);
+        self.error = error;
+        self.screen = Screen::Project(Box::new(view));
+        task
+    }
+
+    /// Saves which project to reopen at the next startup. Failing to save this is
+    /// not worth interrupting the user for.
+    fn remember_project(&mut self, root: Option<&Path>) {
+        let root = root.map(Path::to_path_buf);
+        match Settings::update(|s| s.last_project = root) {
+            Ok(saved) => self.settings = saved,
+            Err(e) => eprintln!("couldn't remember the open project: {e}"),
+        }
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let body: Element<'_, Message> = match &self.overlay {
+            Some(Overlay::Connection(v)) => container(
+                column![
+                    v.view().map(Message::Connection),
+                    button("Done")
+                        .style(button::secondary)
+                        .on_press(Message::CloseOverlay),
+                ]
+                .spacing(16),
+            )
+            .padding(24)
+            .center_x(Length::Fill)
+            .into(),
+            Some(Overlay::Picker(v)) => v.view().map(Message::Picker),
+            None => match &self.screen {
+                Screen::Welcome { new_title } => welcome(new_title, self.immich.as_ref()),
+                Screen::Project(v) => v.view(self.immich.is_some()).map(Message::Project),
+            },
+        };
+        match &self.error {
+            None => body,
+            Some(e) => column![
+                container(
+                    row![
+                        scrollable(text(e))
+                            .height(Length::Shrink)
+                            .width(Length::Fill),
+                        button("Dismiss").on_press(Message::DismissError)
+                    ]
+                    .spacing(12)
+                )
+                .padding(10)
+                .max_height(160)
+                .style(container::danger)
+                .width(Length::Fill),
+                body
+            ]
+            .into(),
+        }
+    }
+}
+
+fn welcome<'a>(new_title: &'a str, immich: Option<&'a Connected>) -> Element<'a, Message> {
+    let can_create = !new_title.trim().is_empty();
+    let connection = match immich {
+        Some(c) => c.describe(),
+        None => "Not connected to Immich.".into(),
+    };
+    container(
+        column![
+            text("Plakkard").size(28),
+            text("Open a gallery project, or create a new one.").size(14),
+            button("Open project…").on_press(Message::OpenProject),
+            rule::horizontal(1),
+            text("New project").size(18),
+            row![
+                text_input("Gallery title", new_title)
+                    .on_input(Message::NewTitleChanged)
+                    .on_submit_maybe(can_create.then_some(Message::CreateProject))
+                    .width(320),
+                button("Create…").on_press_maybe(can_create.then_some(Message::CreateProject)),
+            ]
+            .spacing(8),
+            rule::horizontal(1),
+            row![
+                text(connection).size(13).width(Length::Fill),
+                button("Immich connection…")
+                    .style(button::secondary)
+                    .on_press(Message::ShowConnection),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+        ]
+        .spacing(14)
+        .max_width(560),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
+/// Checks that a project folder can be reached, without hanging on a
+/// disconnected network drive.
+async fn check_reachable(path: PathBuf) -> Result<(), String> {
+    let gallery = path.join(crate::project::GALLERY_FILE);
+    match tokio::time::timeout(REOPEN_TIMEOUT, tokio::fs::metadata(&gallery)).await {
+        Ok(Ok(_)) => Ok(()),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err("it isn't there any more (or its drive isn't connected)".into())
+        }
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("its drive didn't respond".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reachable_only_when_the_gallery_file_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        Project::create(&root, "Trip").unwrap();
+        assert_eq!(check_reachable(root.clone()).await, Ok(()));
+
+        let err = check_reachable(dir.path().join("Gone.gallery"))
+            .await
+            .unwrap_err();
+        assert!(err.contains("isn't there"), "{err}");
+    }
+}
