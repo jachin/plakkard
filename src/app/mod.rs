@@ -2,6 +2,7 @@
 //! Immich connection overlay; the Immich tab's picker lives here too, since
 //! it needs the connection.
 
+mod about;
 mod connection;
 mod icon;
 mod menu;
@@ -76,6 +77,7 @@ enum Screen {
 enum Overlay {
     Connection(ConnectionView),
     Settings { ask_before_removing: bool },
+    About(about::About),
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +99,10 @@ enum Message {
     Menu(Command),
     /// The Settings pane's "Ask before removing pictures".
     AskBeforeRemoving(bool),
+    /// About: the open-source list's filter.
+    AboutFilter(String),
+    /// About: show or hide a package's license.
+    AboutToggle(usize),
     /// The user closed the window.
     CloseRequested,
     /// A key press that no widget used (shortcuts).
@@ -203,6 +209,10 @@ impl App {
                 });
                 Task::none()
             }
+            Command::About => {
+                self.overlay = Some(Overlay::About(about::About::default()));
+                Task::none()
+            }
             Command::Quit => self.update(Message::CloseRequested),
             Command::NewProject => {
                 if matches!(self.screen, Screen::Project(_)) {
@@ -235,7 +245,10 @@ impl App {
                 self.close_anyway = false;
             }
             Message::Key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), _)
-                if matches!(self.overlay, Some(Overlay::Settings { .. })) =>
+                if matches!(
+                    self.overlay,
+                    Some(Overlay::Settings { .. } | Overlay::About(_))
+                ) =>
             {
                 self.overlay = None;
             }
@@ -281,6 +294,16 @@ impl App {
             }
             Message::AttachMenu(window) => menu::attach(window),
             Message::Menu(command) => return self.command(command),
+            Message::AboutFilter(filter) => {
+                if let Some(Overlay::About(about)) = &mut self.overlay {
+                    about.filter = filter;
+                }
+            }
+            Message::AboutToggle(i) => {
+                if let Some(Overlay::About(about)) = &mut self.overlay {
+                    about.open = (about.open != Some(i)).then_some(i);
+                }
+            }
             Message::AskBeforeRemoving(ask) => {
                 match Settings::update(|s| s.skip_remove_confirmation = !ask) {
                     Ok(saved) => self.settings = saved,
@@ -587,6 +610,7 @@ impl App {
             Some(Overlay::Settings {
                 ask_before_removing,
             }) => settings_pane(*ask_before_removing, self.immich.as_ref()),
+            Some(Overlay::About(state)) => about::view(state),
             None => match &self.screen {
                 Screen::Welcome { new_title } => welcome(new_title, self.immich.as_ref()),
                 Screen::Project(v) => {
@@ -697,6 +721,17 @@ fn settings_pane(ask_before_removing: bool, immich: Option<&Connected>) -> Eleme
                 button("Immich connection…")
                     .style(button::secondary)
                     .on_press(Message::ShowConnection),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+            rule::horizontal(1),
+            row![
+                text(format!("Plakkard {}", about::version()))
+                    .size(13)
+                    .width(Length::Fill),
+                button("About Plakkard…")
+                    .style(button::secondary)
+                    .on_press(Message::Menu(Command::About)),
             ]
             .spacing(8)
             .align_y(iced::Center),

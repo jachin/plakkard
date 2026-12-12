@@ -11,6 +11,7 @@ use iced::keyboard::{Key, Modifiers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command {
+    About,
     Settings,
     Quit,
     NewProject,
@@ -29,7 +30,8 @@ pub enum Command {
 }
 
 impl Command {
-    const ALL: [Command; 15] = [
+    const ALL: [Command; 16] = [
+        Command::About,
         Command::Settings,
         Command::Quit,
         Command::NewProject,
@@ -81,6 +83,8 @@ pub fn enabled(command: Command, s: &State) -> bool {
     let project = s.project_open && !s.blocked;
     match command {
         Quit => true,
+        // From Settings too, which is a pane of its own.
+        About => true,
         Settings | NewProject | OpenProject | ImmichConnection => !s.blocked,
         CloseProject | Organize | Captions | Immich | EditCaption | EditDescription => project,
         MoveEarlier => project && s.can_move_earlier,
@@ -123,7 +127,7 @@ mod native {
     use iced::futures::{SinkExt, Stream, StreamExt};
     use iced::{Subscription, Task};
     use muda::accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers};
-    use muda::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+    use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
     use super::{Command, State, enabled};
 
@@ -159,14 +163,8 @@ mod native {
         let menu = Menu::new();
 
         let settings = item(i, Command::Settings, "Settings…", Some((cmd, Code::Comma)));
-        let about = PredefinedMenuItem::about(
-            Some("About Plakkard"),
-            Some(AboutMetadata {
-                name: Some("Plakkard".into()),
-                version: Some(env!("CARGO_PKG_VERSION").into()),
-                ..Default::default()
-            }),
-        );
+        // Our own pane (with the open-source licenses), not the system's.
+        let about = item(i, Command::About, "About Plakkard", None);
 
         #[cfg(target_os = "macos")]
         {

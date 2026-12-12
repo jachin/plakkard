@@ -25,6 +25,12 @@
       ],
       "icons": [
         "scripts/icons.sh"
+      ],
+      "licenses": [
+        "python3 scripts/licenses.py"
+      ],
+      "bundle": [
+        "scripts/bundle-macos.sh"
       ]
     }
   }

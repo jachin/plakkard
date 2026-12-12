@@ -2,7 +2,7 @@
 
 use iced::window;
 
-const PNG: &[u8] = include_bytes!("../../assets/icon.png");
+pub const PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
 /// Icon for the window: used by Windows and Linux for the title bar and taskbar.
 /// macOS ignores window icons; see [`set_dock_icon`].
