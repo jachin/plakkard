@@ -21,6 +21,9 @@ pub struct Settings {
     /// "Don't ask again" was ticked when removing pictures.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_remove_confirmation: bool,
+    /// "Name files after their captions" was turned off (it's on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_file_names: bool,
 }
 
 fn settings_path() -> Option<PathBuf> {

@@ -148,6 +148,13 @@ pub struct ProjectView {
     modifiers: keyboard::Modifiers,
     remove_dialog: Option<RemoveDialog>,
     ask_before_removing: bool,
+    /// Rename files to match their captions (a setting).
+    name_files: bool,
+    /// The current picture's caption was typed in since it became current:
+    /// its file is renamed once the user moves on.
+    caption_edited: bool,
+    /// Items whose file was read for when it was taken, found or not.
+    dates_checked: HashSet<String>,
     chooser: Option<FolderChooser>,
     drag: Option<Drag>,
     /// The folder under the pointer, where a drag would drop.
@@ -199,6 +206,9 @@ impl ProjectView {
             drop_target: None,
             // Tests never read or write the user's real settings.
             ask_before_removing: cfg!(test) || !Settings::load().skip_remove_confirmation,
+            name_files: !cfg!(test) && !Settings::load().keep_file_names,
+            caption_edited: false,
+            dates_checked: HashSet::new(),
             caption: String::new(),
             description: text_editor::Content::new(),
             dirty: false,
@@ -242,12 +252,22 @@ impl ProjectView {
             can_move_later: cards && self.can_move(1),
             can_remove: cards && !self.selected_pictures().is_empty(),
             can_file: cards && !self.selected_cards().is_empty(),
+            can_sort: cards && self.items_in_folder().len() > 1,
         }
     }
 
     /// The Settings pane's "Ask before removing pictures".
     pub fn set_ask_before_removing(&mut self, ask: bool) {
         self.ask_before_removing = ask;
+    }
+
+    /// The Settings pane's "Name files after their captions". Turned on, the
+    /// files are renamed at the next save.
+    pub fn set_name_files(&mut self, on: bool) {
+        self.name_files = on;
+        if on && self.editable() {
+            self.dirty = true;
+        }
     }
 
     pub fn tab(&self) -> Tab {
@@ -342,7 +362,7 @@ impl ProjectView {
     pub fn finish_import(&mut self) -> Option<String> {
         let progress = self.importing.take()?;
         let mut summary = Vec::new();
-        if let Err(e) = self.save_if_dirty() {
+        if let Err(e) = self.autosave() {
             summary.push(format!("Saving the gallery failed: {e}"));
         }
         summary.extend(crate::import::summarize(
@@ -476,6 +496,7 @@ impl ProjectView {
                 self.caption = c.clone();
                 if let Some(item) = self.current_item_mut() {
                     item.caption = c;
+                    self.caption_edited = true;
                     self.touch();
                 }
             }
@@ -505,7 +526,7 @@ impl ProjectView {
                 .save_if_dirty()
                 .map_err(|e| format!("Save failed: {e}"))?,
             Message::SaveDue(edit) if edit == self.edits => self
-                .save_if_dirty()
+                .autosave()
                 .map_err(|e| format!("Autosave failed: {e}"))?,
             Message::Tick => self.tick()?,
             Message::BreakLock => {
@@ -538,9 +559,7 @@ impl ProjectView {
     fn tick(&mut self) -> Result<(), String> {
         match &mut self.lock {
             LockState::Held(lock) => match lock.heartbeat() {
-                Ok(()) => self
-                    .save_if_dirty()
-                    .map_err(|e| format!("Autosave failed: {e}")),
+                Ok(()) => self.autosave().map_err(|e| format!("Autosave failed: {e}")),
                 Err(e) => {
                     let msg = format!(
                         "Lost the edit lock ({e}). The project is now read-only; \
@@ -593,10 +612,33 @@ impl ProjectView {
         Ok(())
     }
 
+    /// Saves now (Save, closing, quitting): files are renamed to match
+    /// their captions first, if that's on.
     pub fn save_if_dirty(&mut self) -> Result<(), ProjectError> {
+        self.save(false)
+    }
+
+    /// A save the user didn't ask for: like [`Self::save_if_dirty`], but the
+    /// picture whose caption is being typed keeps its file name for now.
+    fn autosave(&mut self) -> Result<(), ProjectError> {
+        self.save(true)
+    }
+
+    fn save(&mut self, spare_current: bool) -> Result<(), ProjectError> {
         if self.dirty && self.editable() {
+            let named = if self.name_files {
+                let keep = self
+                    .item
+                    .clone()
+                    .filter(|_| spare_current && self.caption_edited);
+                self.name_by_captions(keep.as_deref())
+            } else {
+                Ok(())
+            };
+            // Whatever was renamed is in the gallery, so save that either way.
             self.project.save()?;
             self.dirty = false;
+            named?;
         }
         Ok(())
     }
@@ -701,6 +743,107 @@ impl ProjectView {
         Task::none()
     }
 
+    /// Renames files to match their captions, and follows the renames.
+    fn name_by_captions(&mut self, keep: Option<&str>) -> std::io::Result<()> {
+        self.fill_dates();
+        let mut renamed = Vec::new();
+        let result = self.project.name_by_captions(keep, &mut renamed);
+        for (old, new) in &renamed {
+            let fix = |k: &mut String| {
+                if k == old {
+                    *k = new.clone();
+                }
+            };
+            self.item.iter_mut().for_each(fix);
+            self.anchor.iter_mut().for_each(fix);
+            self.selection.iter_mut().for_each(fix);
+            if let Some(d) = &mut self.drag {
+                d.collapse_to.iter_mut().for_each(fix);
+            }
+            if let Some(r) = &mut self.remove_dialog {
+                r.keys.iter_mut().for_each(fix);
+            }
+            if let Some((k, _)) = &mut self.preview {
+                fix(k);
+            }
+            if let Some(thumb) = self.thumbs.remove(old) {
+                self.thumbs.insert(new.clone(), thumb);
+            }
+            if self.dates_checked.remove(old) {
+                self.dates_checked.insert(new.clone());
+            }
+        }
+        result
+    }
+
+    /// Reads when each picture was taken from its file, for those that don't
+    /// say yet (added by hand, or imported before dates were kept). Each file
+    /// is read once.
+    fn fill_dates(&mut self) {
+        let todo: Vec<String> = self
+            .project
+            .gallery
+            .items
+            .iter()
+            .filter(|(k, i)| i.taken_at.is_none() && !self.dates_checked.contains(*k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in todo {
+            let taken = crate::metadata::read_taken_at(&self.project.path_of(&key));
+            if let (Some(taken), Some(item)) = (taken, self.project.gallery.items.get_mut(&key)) {
+                item.taken_at = Some(taken);
+                self.dirty = true;
+            }
+            self.dates_checked.insert(key);
+        }
+    }
+
+    /// ⇧⌘D: the folder's pictures and videos from the oldest to the newest.
+    /// Sub-folders keep their places; ones with no date go last, in the order
+    /// they were.
+    fn sort_by_date(&mut self) -> Task<Message> {
+        if !self.editable() || self.tab == Tab::Immich {
+            return Task::none();
+        }
+        self.fill_dates();
+        let order = self.project.children(&self.folder).to_vec();
+        let mut pictures: Vec<(Option<chrono::DateTime<chrono::Utc>>, String)> = order
+            .iter()
+            .filter_map(|name| {
+                let item = self
+                    .project
+                    .gallery
+                    .items
+                    .get(&join_key(&self.folder, name))?;
+                Some((item.taken_at.map(|t| t.to_utc()), name.clone()))
+            })
+            .collect();
+        pictures.sort_by_key(|(t, _)| (t.is_none(), *t));
+        let mut sorted = pictures.into_iter().map(|(_, n)| n);
+        let new: Vec<String> = order
+            .iter()
+            .map(|name| {
+                if self
+                    .project
+                    .gallery
+                    .items
+                    .contains_key(&join_key(&self.folder, name))
+                {
+                    sorted.next().expect("as many as there are pictures")
+                } else {
+                    name.clone()
+                }
+            })
+            .collect();
+        if new != order
+            && let Some(f) = self.project.gallery.folders.get_mut(&self.folder)
+        {
+            f.order = new;
+            self.touch();
+        }
+        self.reveal_selection()
+    }
+
     fn is_selected(&self, key: &str) -> bool {
         self.selection.iter().any(|k| k == key)
     }
@@ -755,6 +898,14 @@ impl ProjectView {
 
     /// Makes `key` the current card, loading its text into the editor.
     fn set_current(&mut self, key: Option<String>) {
+        // Moving on from a picture whose caption was typed: save soon, which
+        // renames its file.
+        if self.caption_edited && key != self.item {
+            self.caption_edited = false;
+            if self.name_files && self.editable() {
+                self.touch();
+            }
+        }
         let item = key.as_ref().and_then(|k| self.project.gallery.items.get(k));
         self.caption = item.map(|i| i.caption.clone()).unwrap_or_default();
         self.description =
@@ -854,6 +1005,7 @@ impl ProjectView {
             Shortcut::Tab(tab) => self.show_tab(tab),
             Shortcut::Caption => self.focus_field(Field::Caption),
             Shortcut::Description => self.focus_field(Field::Description),
+            Shortcut::SortByDate => self.sort_by_date(),
             Shortcut::FocusNext => operation::focus_next(),
             Shortcut::FocusPrevious => operation::focus_previous(),
         }
@@ -2112,6 +2264,8 @@ pub enum Shortcut {
     Description,
     /// ⇧⌘M: choose a folder to move the selected pictures to.
     MoveToFolder,
+    /// ⇧⌘D: sort the folder by when its pictures were taken.
+    SortByDate,
     /// Tab / Shift+Tab: the next / previous text field.
     FocusNext,
     FocusPrevious,
@@ -2135,6 +2289,7 @@ pub fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut>
     if m.command() && m.shift() {
         return match key.as_ref() {
             Character(c) if c.eq_ignore_ascii_case("m") => Some(Shortcut::MoveToFolder),
+            Character(c) if c.eq_ignore_ascii_case("d") => Some(Shortcut::SortByDate),
             _ => None,
         };
     }
@@ -2731,5 +2886,168 @@ mod tests {
         send(&mut view, Message::Shortcut(Shortcut::Tab(Tab::Immich)));
         cmd_a(&mut view);
         assert_eq!(view.selected_cards(), ["a.jpg"]);
+    }
+
+    fn dated(s: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+        Some(chrono::DateTime::parse_from_rfc3339(s).unwrap())
+    }
+
+    #[test]
+    fn files_are_named_after_captions_when_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for (name, taken) in [
+            ("IMG_1.JPG", dated("2026-07-04T20:00:00-05:00")),
+            ("IMG_2.jpg", dated("2026-07-04T21:00:00-05:00")),
+            ("clip.mp4", None),
+        ] {
+            std::fs::write(root.join(name), b"").unwrap();
+            let item = Item {
+                taken_at: taken,
+                ..Item::default()
+            };
+            project.add_item("", name, item);
+        }
+        let (mut view, _) = ProjectView::new(project);
+        view.name_files = true;
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        let save_due = |view: &mut ProjectView| {
+            let edits = view.edits;
+            send(view, Message::SaveDue(edits));
+        };
+        let files = || {
+            let mut names: Vec<String> = std::fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| !n.starts_with('.') && n != "gallery.json")
+                .collect();
+            names.sort();
+            names
+        };
+
+        // Typing a caption: the autosave leaves that picture's name alone
+        // (it's still being typed), but names the others.
+        send(&mut view, Message::SelectItem("IMG_1.JPG".into()));
+        send(&mut view, Message::PointerReleased);
+        send(
+            &mut view,
+            Message::CaptionChanged("Fireworks over the lake!".into()),
+        );
+        save_due(&mut view);
+        assert_eq!(files(), ["2026-07-04-img-2.jpg", "IMG_1.JPG", "clip.mp4"]);
+
+        // Moving on renames it.
+        send(
+            &mut view,
+            Message::SelectItem("2026-07-04-img-2.jpg".into()),
+        );
+        send(&mut view, Message::PointerReleased);
+        save_due(&mut view);
+        assert_eq!(
+            files(),
+            [
+                "2026-07-04-fireworks-over-the-lake.jpg",
+                "2026-07-04-img-2.jpg",
+                "clip.mp4"
+            ]
+        );
+        let first = "2026-07-04-fireworks-over-the-lake.jpg";
+        assert_eq!(
+            view.project.gallery.items[first].caption,
+            "Fireworks over the lake!"
+        );
+
+        // The same caption again is numbered; the current picture follows its file.
+        send(
+            &mut view,
+            Message::CaptionChanged("Fireworks over the lake".into()),
+        );
+        send(&mut view, Message::Save);
+        let second = "2026-07-04-fireworks-over-the-lake-2.jpg";
+        assert_eq!(view.item.as_deref(), Some(second));
+        assert_eq!(view.selected_cards(), [second]);
+        assert_eq!(view.project.children(""), [first, second, "clip.mp4"]);
+
+        // Saved like that, and the gallery matches the files when reopened.
+        let (reopened, report) = Project::open(&root).unwrap();
+        assert!(report.added_items.is_empty() && report.missing_items.is_empty());
+        assert_eq!(reopened.children(""), [first, second, "clip.mp4"]);
+
+        // Turned off: names stay.
+        view.name_files = false;
+        send(&mut view, Message::CaptionChanged("Something else".into()));
+        send(&mut view, Message::Save);
+        assert_eq!(view.item.as_deref(), Some(second));
+    }
+
+    #[test]
+    fn shift_command_d_sorts_by_date_taken() {
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        // Times in different zones: 17:00 UTC, 16:00 UTC, none, 18:00 UTC.
+        for (name, taken) in [
+            ("a.jpg", dated("2026-07-04T12:00:00-05:00")),
+            ("b.jpg", dated("2026-07-04T18:00:00+02:00")),
+            ("c.jpg", None),
+            ("d.jpg", None),
+        ] {
+            std::fs::write(root.join(name), b"").unwrap();
+            let item = Item {
+                taken_at: taken,
+                ..Item::default()
+            };
+            project.add_item("", name, item);
+        }
+        // d's date is only in the file.
+        ::image::RgbImage::new(4, 4)
+            .save(root.join("d.jpg"))
+            .unwrap();
+        crate::metadata::write_jpeg_taken_at(
+            &root.join("d.jpg"),
+            dated("2026-07-04T18:00:00+00:00").unwrap(),
+        )
+        .unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        project.gallery.folders.get_mut("").unwrap().order =
+            ["d.jpg", "Day 1", "c.jpg", "a.jpg", "b.jpg"]
+                .map(String::from)
+                .to_vec();
+        let (mut view, _) = ProjectView::new(project);
+
+        let m = Modifiers::COMMAND | Modifiers::SHIFT;
+        let shortcut = shortcut(&Key::Character("D".into()), m).unwrap();
+        assert!(matches!(shortcut, Shortcut::SortByDate));
+        assert!(view.menu_state().can_sort);
+        let _ = view.update(Message::Shortcut(shortcut)).unwrap();
+        // The folder keeps its place; c has no date and goes last.
+        assert_eq!(
+            view.project.children(""),
+            ["b.jpg", "Day 1", "a.jpg", "d.jpg", "c.jpg"]
+        );
+        assert!(view.project.gallery.items["d.jpg"].taken_at.is_some());
+        assert!(view.dirty);
+
+        // Not on the Immich tab.
+        view.project
+            .gallery
+            .folders
+            .get_mut("")
+            .unwrap()
+            .order
+            .reverse();
+        let _ = view
+            .update(Message::Shortcut(Shortcut::Tab(Tab::Immich)))
+            .unwrap();
+        assert!(!view.menu_state().can_sort);
+        let _ = view
+            .update(Message::Shortcut(Shortcut::SortByDate))
+            .unwrap();
+        assert_eq!(view.project.children("")[0], "c.jpg");
     }
 }

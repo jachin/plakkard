@@ -99,6 +99,7 @@ enum Message {
     Menu(Command),
     /// The Settings pane's "Ask before removing pictures".
     AskBeforeRemoving(bool),
+    NameFilesFromCaptions(bool),
     /// About: the open-source list's filter.
     AboutFilter(String),
     /// About: show or hide a package's license.
@@ -234,6 +235,7 @@ impl App {
             Command::MoveEarlier => self.update_project(P::MoveSelected(-1)),
             Command::MoveLater => self.update_project(P::MoveSelected(1)),
             Command::MoveToFolder => self.update_project(P::Shortcut(Shortcut::MoveToFolder)),
+            Command::SortByDate => self.update_project(P::Shortcut(Shortcut::SortByDate)),
             Command::Remove => self.update_project(P::Remove),
         }
     }
@@ -320,6 +322,19 @@ impl App {
                 }
                 if let Screen::Project(view) = &mut self.screen {
                     view.set_ask_before_removing(ask);
+                }
+            }
+
+            Message::NameFilesFromCaptions(on) => {
+                match Settings::update(|s| s.keep_file_names = !on) {
+                    Ok(saved) => self.settings = saved,
+                    Err(e) => {
+                        self.error = Some(format!("Couldn't save the setting: {e}"));
+                        return Task::none();
+                    }
+                }
+                if let Screen::Project(view) = &mut self.screen {
+                    view.set_name_files(on);
                 }
             }
 
@@ -609,7 +624,11 @@ impl App {
             .into(),
             Some(Overlay::Settings {
                 ask_before_removing,
-            }) => settings_pane(*ask_before_removing, self.immich.as_ref()),
+            }) => settings_pane(
+                *ask_before_removing,
+                !self.settings.keep_file_names,
+                self.immich.as_ref(),
+            ),
             Some(Overlay::About(state)) => about::view(state),
             None => match &self.screen {
                 Screen::Welcome { new_title } => welcome(new_title, self.immich.as_ref()),
@@ -696,7 +715,11 @@ fn new_title_id() -> iced::widget::Id {
     iced::widget::Id::new("new-title")
 }
 
-fn settings_pane(ask_before_removing: bool, immich: Option<&Connected>) -> Element<'_, Message> {
+fn settings_pane(
+    ask_before_removing: bool,
+    name_files: bool,
+    immich: Option<&Connected>,
+) -> Element<'_, Message> {
     let connection = match immich {
         Some(c) => c.describe(),
         None => "Not connected to Immich.".into(),
@@ -713,6 +736,19 @@ fn settings_pane(ask_before_removing: bool, immich: Option<&Connected>) -> Eleme
                  not deleted.",
                 crate::project::REMOVED_DIR
             ))
+            .size(12),
+            rule::horizontal(1),
+            text("File names").size(16),
+            checkbox(name_files)
+                .label("Name files after their captions")
+                .on_toggle(Message::NameFilesFromCaptions),
+            text(
+                "When a picture is saved, its file is renamed to the day it was taken and \
+                 its caption, made safe for web addresses: “Sunset at the lake” taken on \
+                 4 July 2026 becomes 2026-07-04-sunset-at-the-lake.jpg. Pictures in a folder \
+                 with the same caption are numbered (-2, -3…). Without a caption, the name \
+                 it came with is used.",
+            )
             .size(12),
             rule::horizontal(1),
             text("Immich").size(16),

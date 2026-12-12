@@ -1,6 +1,7 @@
 mod app;
 mod immich;
 mod import;
+mod metadata;
 mod project;
 mod settings;
 #[cfg(test)]

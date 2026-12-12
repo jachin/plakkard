@@ -87,11 +87,12 @@ def standard_text(pkg):
         return ("CC0-1.0 (public domain dedication)",
                 "This package is dedicated to the public domain under CC0 1.0: "
                 "https://creativecommons.org/publicdomain/zero/1.0/")
-    for spdx in PREFERRED:
+    # Licenses no package is chosen for, but some ship without their text.
+    for spdx in PREFERRED + ["BSD-3-Clause"]:
         if spdx in ids:
             with open(os.path.join(STANDARD, f"{spdx}.txt"), encoding="utf-8") as f:
                 body = f.read().strip()
-            if spdx == "MIT":
+            if spdx in ("MIT", "BSD-3-Clause"):
                 authors = ", ".join(a.split(" <")[0] for a in pkg.get("authors") or [])
                 body = f"Copyright (c) {authors or 'the ' + pkg['name'] + ' authors'}\n\n{body}"
             return (f"{spdx} (standard text; the package has no license file)", body)

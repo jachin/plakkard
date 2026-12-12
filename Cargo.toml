@@ -5,11 +5,14 @@ edition = "2024"
 
 [dependencies]
 chrono = { version = "0.4.46", features = ["serde"] }
+deunicode = "1.6.2"
 directories = "6.0.0"
 futures-util = "0.3.34"
 iced = { version = "0.14.0", features = ["tokio", "image", "advanced"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+kamadak-exif = "0.6"
 keyring = "4.2.0"
+little_exif = "0.6.23"
 reqwest = { version = "0.13.5", features = ["json", "stream"] }
 rfd = "0.18.0"
 serde = { version = "1.0.230", features = ["derive"] }

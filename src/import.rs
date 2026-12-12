@@ -97,6 +97,20 @@ pub async fn import_asset(
             .await
             .map(|()| format!("{original_ext}→jpeg (Immich full-size)")),
     };
+    let taken_at = crate::metadata::from_immich(asset);
+    // Immich's full-size JPEG may leave out when it was taken; put it back.
+    let result = match (result, taken_at) {
+        (Ok(c), Some(taken)) if asset.kind == AssetType::Image && !asset.is_jpeg() => {
+            let path = partial.clone();
+            tokio::task::spawn_blocking(move || crate::metadata::write_jpeg_taken_at(&path, taken))
+                .await
+                .map_err(io::Error::other)
+                .and_then(|r| r)
+                .map(|()| c)
+                .map_err(ImportError::from)
+        }
+        (r, _) => r,
+    };
     let conversion = match result {
         Ok(c) => c,
         Err(e) => {
@@ -105,6 +119,10 @@ pub async fn import_asset(
         }
     };
     tokio::fs::rename(&partial, dest_dir.join(&file_name)).await?;
+    if let Some(taken) = taken_at {
+        // Only so file browsers sort it right; not worth failing over.
+        let _ = crate::metadata::set_file_time(&dest_dir.join(&file_name), taken);
+    }
 
     Ok(Imported {
         file_name,
@@ -117,6 +135,7 @@ pub async fn import_asset(
             conversion: Some(conversion),
             added_by: Some(added_by.to_string()),
             added_at: Some(Utc::now()),
+            taken_at,
             ..Default::default()
         },
     })
@@ -267,7 +286,11 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "id": "asset-1", "type": "IMAGE", "originalFileName": "IMG_0412.HEIC",
             "originalMimeType": "image/heic", "checksum": "sum",
-            "exifInfo": { "exifImageWidth": w, "exifImageHeight": h }
+            "localDateTime": "2026-07-04T20:15:00.000Z",
+            "exifInfo": {
+                "exifImageWidth": w, "exifImageHeight": h,
+                "dateTimeOriginal": "2026-07-05T01:15:00.000Z"
+            }
         }))
         .unwrap()
     }
@@ -301,6 +324,13 @@ mod tests {
             imported.item.conversion.as_deref(),
             Some("heic→jpeg (Immich full-size)")
         );
+        // When it was taken: in the gallery, in the JPEG, and as the file's time.
+        let taken = chrono::DateTime::parse_from_rfc3339("2026-07-04T20:15:00-05:00").unwrap();
+        assert_eq!(imported.item.taken_at, Some(taken));
+        let path = dir.path().join("IMG_0412.jpg");
+        assert_eq!(crate::metadata::read_taken_at(&path), Some(taken));
+        let modified: chrono::DateTime<Utc> = path.metadata().unwrap().modified().unwrap().into();
+        assert_eq!(modified, taken.to_utc());
         let request = server.await.unwrap();
         assert!(
             request.starts_with("GET /api/assets/asset-1/thumbnail?size=fullsize "),

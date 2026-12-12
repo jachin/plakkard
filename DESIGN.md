@@ -76,10 +76,23 @@ Lake Trip 2026.gallery/        ← on the network drive
 - Every media file in a project is a JPEG or an MP4.
 - Files in the project are never modified after import. Text lives in
   `gallery.json` while editing and is written into files only at export.
-- Files keep their (converted) original names; reordering never renames anything.
-- Filename collisions inside one folder get a suffix (`IMG_0412 (2).jpg`).
-  This matters more after conversion: `IMG_0415.HEIC` and `IMG_0415.MOV`
-  could both want `IMG_0415.*`, but their extensions still differ.
+- **Files are named after their captions** (a setting, on by default;
+  `project/naming.rs`): the day it was taken, then the caption made safe for
+  a URL — `2026-07-04-grandmas-cafe-and-the-lake.jpg`. ASCII only (accents
+  and other scripts transliterated), lower case, `&` → "and", apostrophes
+  dropped, anything else that isn't a letter or digit → one dash; at most
+  60 characters of caption. Without a caption, the name it came with
+  (Immich's original name, else the file's own). The same name twice in a
+  folder is numbered `-2`, `-3`…, compared ignoring case; a name that is
+  already right is kept, so reordering doesn't shuffle names, and a number
+  goes once nothing else wants that name.
+  - Renamed when saved. The autosave spares the picture whose caption is
+    being typed; moving to another picture, Save, closing and quitting
+    rename it. Pictures swapping names go through a temporary name; the
+    gallery matches the files at every step.
+  - Off: files keep their (converted) original names, and an import's name
+    collision gets a suffix (`IMG_0412 2.jpg`).
+  - Reordering never renames anything (except a numbered duplicate).
 
 ### `gallery.json` (sketch)
 
@@ -107,7 +120,11 @@ Lake Trip 2026.gallery/        ← on the network drive
       },
       "conversion": "heic→jpeg",           // or "none"
       "addedBy": "jachin",
-      "addedAt": "2026-12-11T21:30:00Z"
+      "addedAt": "2026-12-11T21:30:00Z",
+      // When it was taken, in the time zone it was taken in. From Immich
+      // (Exif date in UTC + localDateTime gives the offset), else read
+      // from the file: Exif in a JPEG, ©day or the mvhd time in an MP4.
+      "takenAt": "2026-07-04T13:30:00-05:00"
     }
   }
 }
@@ -192,8 +209,11 @@ scans the project and:
 - Orientation: if the received JPEG still carries an `Orientation` other
   than 1, the pixels are rotated and `Orientation` set to 1.
 - Immich's rendition carries little or no original metadata, so the app
-  writes it from the asset's `exifInfo`: capture date/time and offset, GPS,
-  camera make/model, lens.
+  writes the capture date/time and offset into it (`DateTimeOriginal`,
+  `CreateDate`, `OffsetTimeOriginal`) when it lacks them. GPS and camera
+  are left for export.
+- Every imported file's modification time is set to when it was taken, so
+  Finder and Explorer sort it there too.
 - Android motion photo trailers are not carried over.
 - Default JPEG quality ~90; full resolution.
 
@@ -321,14 +341,16 @@ exiv2 to confirm compatibility with the blog script.
   the caption editor shows and the arrows move from.
 - Keyboard (⌘ is Ctrl on Windows/Linux):
   - ⌘1 / ⌘2 / ⌘3: Organize / Captions / Immich — even while typing.
-    On the Immich tab the gallery's selection isn't shown, so ⌫, ⌥←/→
-    and ⇧⌘M do nothing there.
+    On the Immich tab the gallery's selection isn't shown, so ⌫, ⌥←/→,
+    ⇧⌘M and ⇧⌘D do nothing there. A wrapper widget (`app/shortcuts.rs`)
+    takes these before text fields, which would otherwise insert the "1".
   - ⌘A selects all: the folder's cards (Organize), the list (Captions), or
     the picker's "Select all" (Immich). It isn't a menu item: on macOS the
     menu would take ⌘A before text fields, which use it to select their
-    text. The app only hears keys no widget used, so a focused field keeps it. A wrapper widget
-    (`app/shortcuts.rs`) takes these before text fields, which would
-    otherwise insert the "1".
+    text. The app only hears keys no widget used, so a focused field keeps it.
+  - ⇧⌘D (Pictures → Sort by Date Taken): the folder's pictures and videos
+    from oldest to newest. Sub-folders keep their places; ones with no date
+    go last.
   - ⌘E / ⌘D: cursor to the end of the selected picture's caption /
     description, switching to Captions if needed (a selected folder card
     means the folder's first picture). Also taken by the wrapper.

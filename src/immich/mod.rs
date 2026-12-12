@@ -387,6 +387,12 @@ pub struct Asset {
     pub is_trashed: bool,
     #[serde(default)]
     pub exif_info: Option<Exif>,
+    /// When the file was made (UTC): when it was taken, if it has no Exif date.
+    #[serde(default)]
+    pub file_created_at: Option<String>,
+    /// The moment it was taken as the local clock read it, written as UTC.
+    #[serde(default)]
+    pub local_date_time: Option<String>,
 }
 
 impl Asset {

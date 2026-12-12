@@ -3,7 +3,9 @@
 
 pub mod gallery;
 pub mod lock;
+pub mod naming;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -334,6 +336,103 @@ impl Project {
             order.push(new_name);
             moved.push((key.clone(), new_key));
         }
+        Ok(())
+    }
+
+    /// Renames the pictures' files to match their captions (see [`naming`]),
+    /// in every folder. `keep` is left as it is (the picture whose caption
+    /// is being typed). Each rename is recorded in `renamed` as (old key,
+    /// new key), in the order they happened; a picture may be renamed twice
+    /// when two swap names. Stops at the first file that can't be renamed;
+    /// the gallery matches the files at every step.
+    pub fn name_by_captions(
+        &mut self,
+        keep: Option<&str>,
+        renamed: &mut Vec<(String, String)>,
+    ) -> io::Result<()> {
+        let folders: Vec<String> = self.gallery.folders.keys().cloned().collect();
+        for folder in folders {
+            let dir = self.path_of(&folder);
+            let mut pictures = Vec::new();
+            let mut fixed = HashSet::new();
+            for name in self.children(&folder) {
+                let key = join_key(&folder, name);
+                match self.gallery.items.get(&key) {
+                    Some(item)
+                        if keep != Some(key.as_str())
+                            && !self.missing.contains(&key)
+                            && dir.join(name).is_file() =>
+                    {
+                        pictures.push((name.as_str(), item));
+                    }
+                    _ => {
+                        fixed.insert(name.to_lowercase());
+                    }
+                }
+            }
+            // Other files on disk keep their names too.
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    if let Ok(name) = entry.file_name().into_string()
+                        && !pictures.iter().any(|(n, _)| *n == name)
+                    {
+                        fixed.insert(name.to_lowercase());
+                    }
+                }
+            }
+            let mut pending = naming::plan(&pictures, &fixed);
+            while !pending.is_empty() {
+                let before = pending.len();
+                let mut i = 0;
+                while i < pending.len() {
+                    let (old, new) = &pending[i];
+                    let same_file = old.eq_ignore_ascii_case(new);
+                    if !same_file && dir.join(new).exists() {
+                        i += 1; // Still taken by a picture that's yet to move.
+                        continue;
+                    }
+                    self.rename_item(&folder, old, new, renamed)?;
+                    pending.remove(i);
+                }
+                if pending.len() == before {
+                    // Pictures swapping names: move one aside first.
+                    let (old, new) = &pending[0];
+                    let aside = unused_path(&dir.join(format!("renaming-{new}")));
+                    let aside = aside
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .expect("made from a UTF-8 name")
+                        .to_string();
+                    let old = old.clone();
+                    self.rename_item(&folder, &old, &aside, renamed)?;
+                    pending[0].0 = aside;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Renames one picture's file in `folder`, keeping its place, caption
+    /// and the rest.
+    fn rename_item(
+        &mut self,
+        folder: &str,
+        old: &str,
+        new: &str,
+        renamed: &mut Vec<(String, String)>,
+    ) -> io::Result<()> {
+        let dir = self.path_of(folder);
+        fs::rename(dir.join(old), dir.join(new))?;
+        let (old_key, new_key) = (join_key(folder, old), join_key(folder, new));
+        if let Some(item) = self.gallery.items.remove(&old_key) {
+            self.gallery.items.insert(new_key.clone(), item);
+        }
+        if let Some(f) = self.gallery.folders.get_mut(folder)
+            && let Some(n) = f.order.iter_mut().find(|n| *n == old)
+        {
+            *n = new.to_string();
+        }
+        renamed.push((old_key, new_key));
         Ok(())
     }
 

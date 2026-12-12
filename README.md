@@ -66,6 +66,7 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 | Return | Open the folder, or write about the picture | Start typing the caption; in the caption, next picture |
 | ⌥← / ⌥→ | Move the selected pictures earlier / later | same |
 | ⇧⌘M | Move the selected pictures and folders to a folder: type to filter, ↑/↓ to choose, Return to move | same |
+| ⇧⌘D | Sort the folder's pictures and videos by when they were taken, oldest first | same |
 | Drag | Drag selected pictures or folders onto a folder card or a folder in the sidebar to move them there | — |
 | ⌫ or Delete | Remove the selected pictures (asks first, unless you ticked “Don't ask again”) | same, when not typing |
 | Esc | Leave a text field | same |
@@ -100,7 +101,10 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
   Select all (whole album or search, at most 1000 at once)
 - [x] Photo import: JPEG originals as-is, others via Immich full-size JPEG (format and size checked)
 - [x] Video import: remux H.264/AAC, otherwise x264 transcode with HDR → SDR tone mapping; date and location kept
-- [ ] Carry capture date / GPS / camera into converted JPEGs
+- [x] Capture date kept: stored in the gallery, written into converted JPEGs, set as file time
+- [ ] Carry GPS / camera into converted JPEGs
+- [x] Files named after the date and caption, web-safe (a setting, on by default)
+- [x] Sort a folder by date taken (⇧⌘D)
 - [ ] Export: ZIP with Exif (photos) and XMP sidecars (videos), round-trip verification
 - [x] Organize tab (thumbnail grid with captions) and Captions tab (large picture, previous/next)
 - [ ] Drag-and-drop reordering
