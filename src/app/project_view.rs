@@ -59,6 +59,10 @@ pub enum Message {
     RemoveDontAsk(bool),
     /// The remove dialog's answer.
     RemoveConfirmed(bool),
+    /// The rename dialog's name field.
+    RenameChanged(String),
+    /// The rename dialog's answer: Save (Return) or Cancel (Esc).
+    RenameConfirmed(bool),
     /// Return in the caption field: on to the next picture.
     CaptionSubmitted,
     /// A key press no text field used.
@@ -144,6 +148,12 @@ struct Video {
     error: Option<String>,
 }
 
+/// Renaming a folder: which one, and the name typed so far.
+struct RenameDialog {
+    key: String,
+    name: String,
+}
+
 struct RemoveDialog {
     /// The pictures and folders to remove, in folder order.
     keys: Vec<String>,
@@ -169,6 +179,7 @@ pub struct ProjectView {
     /// Modifier keys held right now, for clicks.
     modifiers: keyboard::Modifiers,
     remove_dialog: Option<RemoveDialog>,
+    rename: Option<RenameDialog>,
     ask_before_removing: bool,
     /// Rename files to match their captions (a setting).
     name_files: bool,
@@ -224,6 +235,7 @@ impl ProjectView {
             anchor: None,
             modifiers: keyboard::Modifiers::empty(),
             remove_dialog: None,
+            rename: None,
             chooser: None,
             drag: None,
             drop_target: None,
@@ -269,7 +281,9 @@ impl ProjectView {
         // The selection isn't on screen on the Immich tab: leave it be.
         let cards = self.tab != Tab::Immich && self.editable();
         super::menu::State {
-            blocked: self.remove_dialog.is_some() || self.chooser.is_some(),
+            blocked: self.remove_dialog.is_some()
+                || self.chooser.is_some()
+                || self.rename.is_some(),
             project_open: true,
             editable: self.editable(),
             can_move_earlier: cards && self.can_move(-1),
@@ -277,6 +291,7 @@ impl ProjectView {
             can_remove: cards && !self.selected_cards().is_empty(),
             can_file: cards && !self.selected_cards().is_empty(),
             can_sort: cards && self.items_in_folder().len() > 1,
+            can_rename: self.rename_target().is_some(),
         }
     }
 
@@ -472,6 +487,13 @@ impl ProjectView {
                 }
             }
             Message::ChooserCancel => self.chooser = None,
+            Message::RenameChanged(name) => {
+                if let Some(r) = &mut self.rename {
+                    r.name = name;
+                }
+            }
+            Message::RenameConfirmed(false) => self.rename = None,
+            Message::RenameConfirmed(true) => return self.confirm_rename(),
             Message::ChooserScrolled(offset, visible) => {
                 if let Some(c) = &mut self.chooser {
                     c.viewport = (offset, visible);
@@ -1007,13 +1029,14 @@ impl ProjectView {
             && !m.alt()
             && self.chooser.is_none()
             && self.remove_dialog.is_none()
+            && self.rename.is_none()
         {
             return Ok(self.select_all());
         }
         let Named(named) = key.as_ref() else {
             return Ok(Task::none());
         };
-        if self.chooser.is_some() || self.tab == Tab::Immich {
+        if self.chooser.is_some() || self.rename.is_some() || self.tab == Tab::Immich {
             // The chooser takes its own keys; the Immich tab has no
             // selection of ours to act on.
             return Ok(Task::none());
@@ -1061,7 +1084,7 @@ impl ProjectView {
     }
 
     fn on_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
-        if self.remove_dialog.is_some() || self.chooser.is_some() {
+        if self.remove_dialog.is_some() || self.chooser.is_some() || self.rename.is_some() {
             return Task::none();
         }
         match shortcut {
@@ -1071,6 +1094,7 @@ impl ProjectView {
             Shortcut::Caption => self.focus_field(Field::Caption),
             Shortcut::Description => self.focus_field(Field::Description),
             Shortcut::SortByDate => self.sort_by_date(),
+            Shortcut::RenameFolder => self.open_rename(),
             Shortcut::FocusNext => operation::focus_next(),
             Shortcut::FocusPrevious => operation::focus_previous(),
         }
@@ -1321,6 +1345,83 @@ impl ProjectView {
         Ok(self.reveal_selection())
     }
 
+    /// The folder ⌘R renames: the selected folder card, else the folder
+    /// being shown (not the gallery itself).
+    fn rename_target(&self) -> Option<String> {
+        if !self.editable() || self.tab == Tab::Immich {
+            return None;
+        }
+        let cards = self.selected_cards();
+        match cards.as_slice() {
+            [one] if self.tab == Tab::Organize && self.project.is_folder(one) => Some(one.clone()),
+            _ => (!self.folder.is_empty()).then(|| self.folder.clone()),
+        }
+    }
+
+    /// ⌘R: asks for the folder's new name.
+    fn open_rename(&mut self) -> Task<Message> {
+        let Some(key) = self.rename_target() else {
+            return Task::none();
+        };
+        let name = key.rsplit('/').next().unwrap_or(&key).to_string();
+        self.rename = Some(RenameDialog { key, name });
+        Task::batch([
+            operation::focus(rename_field_id()),
+            operation::select_all(rename_field_id()),
+        ])
+    }
+
+    /// Save in the rename dialog: renames the folder and saves at once (its
+    /// files have moved). A name that's taken leaves the dialog open; it
+    /// already says why.
+    fn confirm_rename(&mut self) -> Result<Task<Message>, String> {
+        let Some(dialog) = &self.rename else {
+            return Ok(Task::none());
+        };
+        if self
+            .project
+            .folder_name_problem(&dialog.key, &dialog.name)
+            .is_some()
+        {
+            return Ok(Task::none());
+        }
+        let RenameDialog { key, name } = self.rename.take().expect("checked above");
+        let result = self.project.rename_folder(&key, &name);
+        if let Ok(new) = &result {
+            let rekey = |k: &mut String| {
+                if is_within(k, &key) && !key.is_empty() {
+                    *k = format!("{new}{}", &k[key.len()..]);
+                }
+            };
+            rekey(&mut self.folder);
+            self.item.iter_mut().for_each(rekey);
+            self.anchor.iter_mut().for_each(rekey);
+            self.selection.iter_mut().for_each(rekey);
+            if let Some((k, _)) = &mut self.preview {
+                rekey(k);
+            }
+            self.thumbs = std::mem::take(&mut self.thumbs)
+                .into_iter()
+                .map(|(mut k, v)| {
+                    rekey(&mut k);
+                    (k, v)
+                })
+                .collect();
+            self.dates_checked = std::mem::take(&mut self.dates_checked)
+                .into_iter()
+                .map(|mut k| {
+                    rekey(&mut k);
+                    k
+                })
+                .collect();
+            self.video = None;
+        }
+        let saved = self.persist_if_editable();
+        result.map_err(|e| format!("Couldn't rename the folder: {e}"))?;
+        saved?;
+        Ok(Task::none())
+    }
+
     /// ⇧⌘M: choose a folder for the selected pictures and folders.
     fn open_chooser(&mut self) -> Task<Message> {
         let keys = self.selected_cards();
@@ -1455,10 +1556,11 @@ impl ProjectView {
         if let Some(drag) = self.drag.as_ref().filter(|d| d.started) {
             layers.push(self.drag_badge(drag.at));
         }
-        let dialog = match (&self.remove_dialog, &self.chooser) {
-            (Some(d), _) => Some(remove_dialog(d)),
-            (None, Some(c)) => Some(self.chooser_dialog(c)),
-            (None, None) => None,
+        let dialog = match (&self.remove_dialog, &self.chooser, &self.rename) {
+            (Some(d), _, _) => Some(remove_dialog(d)),
+            (None, Some(c), _) => Some(self.chooser_dialog(c)),
+            (None, None, Some(r)) => Some(self.rename_dialog(r)),
+            (None, None, None) => None,
         };
         if let Some(dialog) = dialog {
             let dim = center(dialog).style(|_| container::Style {
@@ -1507,6 +1609,43 @@ impl ProjectView {
     fn valid_drop_target(&self) -> Option<&String> {
         self.drag.as_ref().filter(|d| d.started)?;
         self.drop_target.as_ref().filter(|t| self.can_take(t))
+    }
+
+    /// The new name, with why it can't be used, if it can't: Save stays off
+    /// until it can.
+    fn rename_dialog<'a>(&self, dialog: &'a RenameDialog) -> Element<'a, Message> {
+        let current = dialog.key.rsplit('/').next().unwrap_or(&dialog.key);
+        let problem = self.project.folder_name_problem(&dialog.key, &dialog.name);
+        let unchanged = dialog.name.trim() == current;
+        let mut body = column![
+            text(format!("Rename “{current}”")).size(18),
+            text_input("Folder name", &dialog.name)
+                .id(rename_field_id())
+                .on_input(Message::RenameChanged),
+        ]
+        .spacing(12);
+        if let Some(problem) = problem.clone() {
+            body = body.push(text(problem).size(13).style(text::danger));
+        }
+        let buttons = row![
+            text("Return saves · Esc cancels")
+                .size(12)
+                .style(text::secondary),
+            space::horizontal(),
+            button("Cancel")
+                .style(button::secondary)
+                .on_press(Message::RenameConfirmed(false)),
+            button("Save").on_press_maybe(
+                (problem.is_none() && !unchanged).then_some(Message::RenameConfirmed(true))
+            ),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        let dialog = container(body.push(buttons))
+            .padding(20)
+            .width(440)
+            .style(dialog_style);
+        Shortcuts::new(dialog, rename_key).into()
     }
 
     fn chooser_dialog(&self, chooser: &FolderChooser) -> Element<'_, Message> {
@@ -2345,6 +2484,23 @@ fn dialog_style(t: &iced::Theme) -> container::Style {
     }
 }
 
+/// The rename dialog's keys, taken before the name field sees them.
+fn rename_key(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Message> {
+    use keyboard::key::Named as N;
+    if m.command() || m.alt() || m.control() {
+        return None;
+    }
+    match key.as_ref() {
+        keyboard::Key::Named(N::Enter) => Some(Message::RenameConfirmed(true)),
+        keyboard::Key::Named(N::Escape) => Some(Message::RenameConfirmed(false)),
+        _ => None,
+    }
+}
+
+fn rename_field_id() -> iced::widget::Id {
+    iced::widget::Id::new("rename-folder")
+}
+
 /// The folder chooser's keys.
 fn chooser_key(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Message> {
     use keyboard::key::Named as N;
@@ -2457,6 +2613,8 @@ pub enum Shortcut {
     MoveToFolder,
     /// ⇧⌘D: sort the folder by when its pictures were taken.
     SortByDate,
+    /// ⌘R: rename the selected folder, or the one being shown.
+    RenameFolder,
     /// Tab / Shift+Tab: the next / previous text field.
     FocusNext,
     FocusPrevious,
@@ -2491,6 +2649,7 @@ pub fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut>
             Character("3") => Some(Shortcut::Tab(Tab::Immich)),
             Character("e") => Some(Shortcut::Caption),
             Character("d") => Some(Shortcut::Description),
+            Character("r") => Some(Shortcut::RenameFolder),
             _ => None,
         };
     }
@@ -3313,5 +3472,51 @@ mod tests {
         send(&mut view, backspace);
         assert!(view.remove_dialog.is_none());
         assert_eq!(view.project.children(""), ["a.jpg"]);
+    }
+
+    #[test]
+    fn renaming_a_folder_refuses_a_taken_name() {
+        use keyboard::key::Named;
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        project.create_folder("", "Day 2").unwrap();
+        std::fs::write(root.join("Day 1/b.jpg"), b"").unwrap();
+        project.add_item("Day 1", "b.jpg", Item::default());
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+
+        // Nothing to rename at the top of the gallery.
+        assert!(!view.menu_state().can_rename);
+        send(&mut view, Message::SelectFolder("Day 1".into()));
+        send(&mut view, Message::SelectItem("Day 1/b.jpg".into()));
+        assert!(view.menu_state().can_rename, "the folder being shown");
+        send(&mut view, Message::Shortcut(Shortcut::RenameFolder));
+        assert_eq!(view.rename.as_ref().unwrap().name, "Day 1");
+        // ⌫ edits the name; it doesn't remove the picture.
+        send(
+            &mut view,
+            Message::Key(Key::Named(Named::Backspace), Modifiers::empty()),
+        );
+        assert!(view.remove_dialog.is_none());
+
+        // A taken name: Save does nothing, and the dialog stays.
+        send(&mut view, Message::RenameChanged("day 2".into()));
+        send(&mut view, Message::RenameConfirmed(true));
+        assert!(view.rename.is_some());
+        assert!(root.join("Day 1").exists());
+
+        send(&mut view, Message::RenameChanged("Arrival".into()));
+        send(&mut view, Message::RenameConfirmed(true));
+        assert!(view.rename.is_none());
+        assert_eq!(view.folder, "Arrival");
+        assert_eq!(view.item.as_deref(), Some("Arrival/b.jpg"));
+        let (reopened, _) = Project::open(&root).unwrap();
+        assert_eq!(reopened.children(""), ["Arrival", "Day 2"]);
     }
 }

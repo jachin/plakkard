@@ -382,6 +382,15 @@ exiv2 to confirm compatibility with the blog script.
     Delete (also ⌘⌫, as in Finder) removes the selected pictures; ⇧⌘M
     opens the folder chooser (below).
   - Shortcuts only see keys no text field used, so typing is never hijacked.
+- Renaming folders (⌘R, Pictures → Rename Folder…): renames the selected
+  folder card, else the folder being shown; never the gallery itself. An
+  in-app dialog shows why a name can't be used as it's typed, and Save
+  (and Return) stay off until it can: empty, starting with a dot, a
+  character Windows doesn't allow (/ \ : * ? " < > |), or a name already
+  used in that folder by a folder, picture or other file, ignoring case as
+  macOS and Windows do. Changing only the capitals of its own name is
+  allowed. The folder keeps its place; everything in it keeps its text and
+  order. gallery.json is saved at once, since the files moved.
 - Removing pictures and folders: asks first, in an in-app dialog with “Don't ask
   again” (kept in the user's settings as `skipRemoveConfirmation`, and
   turned back on in Settings). The files move into the

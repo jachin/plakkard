@@ -142,6 +142,7 @@ ARM64 ones too when the `aarch64-pc-windows-msvc` Rust target is installed.
 | ⌥← / ⌥→ | Move the selected pictures earlier / later | same |
 | ⇧⌘M | Move the selected pictures and folders to a folder: type to filter, ↑/↓ to choose, Return to move | same |
 | ⇧⌘D | Sort the folder's pictures and videos by when they were taken, oldest first | same |
+| ⌘R | Rename the selected folder, or the one you're in (a name already used there is refused, with the reason) | same |
 | Drag | Drag selected pictures or folders onto a folder card or a folder in the sidebar to move them there | — |
 | ⌫ or Delete | Remove the selected pictures and folders (asks first; for pictures, not if you ticked “Don't ask again”) | Remove the selected pictures, when not typing |
 | Esc | Leave a text field | same |
@@ -182,6 +183,7 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [ ] Carry GPS / camera into converted JPEGs
 - [x] Files named after the date and caption, web-safe (a setting, on by default)
 - [x] Sort a folder by date taken (⇧⌘D)
+- [x] Rename folders (⌘R or Pictures → Rename Folder…; refuses a name already in use)
 - [ ] Export: ZIP with Exif (photos) and XMP sidecars (videos), round-trip verification
 - [x] Organize tab (thumbnail grid with captions) and Captions tab (large picture, previous/next)
 - [x] Remove pictures, videos and folders (⌫ or Pictures → Remove…; the files go to a hidden folder in the project, not the trash)

@@ -466,6 +466,104 @@ impl Project {
         key
     }
 
+    /// Why `name` can't be the new name of the folder `key`, if it can't,
+    /// in words for the user. Names are compared ignoring case, as macOS and
+    /// Windows do; only the folder itself may differ in case alone.
+    pub fn folder_name_problem(&self, key: &str, name: &str) -> Option<String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Some("Type a name for the folder.".into());
+        }
+        if name.starts_with('.') {
+            return Some("A name can't start with a dot: the folder would be hidden.".into());
+        }
+        // `/` and `\` would make it a path; the rest aren't allowed on Windows.
+        const NOT_ALLOWED: &[char] = &['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+        if let Some(c) = name
+            .chars()
+            .find(|c| NOT_ALLOWED.contains(c) || c.is_control())
+        {
+            return Some(format!(
+                "A name can't contain “{}”. These can't be used: / \\ : * ? \" < > |",
+                c.escape_default()
+            ));
+        }
+        let (parent, current) = key.rsplit_once('/').unwrap_or(("", key));
+        let lower = name.to_lowercase();
+        if lower == current.to_lowercase() {
+            return None;
+        }
+        let on_disk = fs::read_dir(self.path_of(parent))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok());
+        let taken = self
+            .children(parent)
+            .iter()
+            .cloned()
+            .chain(on_disk)
+            .find(|n| n.to_lowercase() == lower)?;
+        let place = match parent {
+            "" => "the gallery".to_string(),
+            p => format!("“{}”", p.rsplit('/').next().unwrap_or(p)),
+        };
+        let taken_key = join_key(parent, &taken);
+        let what = if self.is_folder(&taken_key) {
+            "a folder"
+        } else if self.gallery.items.contains_key(&taken_key) {
+            "a picture"
+        } else {
+            "a file"
+        };
+        Some(format!(
+            "There's already {what} called “{taken}” in {place}. Two things in one folder \
+             can't have the same name (capitals don't count)."
+        ))
+    }
+
+    /// Renames the folder `key` to `name`, on disk and in the gallery:
+    /// everything in it keeps its captions and order, and the folder keeps
+    /// its place. Returns its new key. Fails, changing nothing, if
+    /// [`Self::folder_name_problem`] finds a problem.
+    pub fn rename_folder(&mut self, key: &str, name: &str) -> Result<String, ProjectError> {
+        if key.is_empty() || !self.is_folder(key) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such folder").into());
+        }
+        if let Some(problem) = self.folder_name_problem(key, name) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, problem).into());
+        }
+        let name = name.trim();
+        let (parent, current) = key.rsplit_once('/').unwrap_or(("", key));
+        if name == current {
+            return Ok(key.to_string());
+        }
+        let new_key = join_key(parent, name);
+        fs::rename(self.path_of(key), self.path_of(&new_key))?;
+        let rekey = |k: &str| -> Option<String> {
+            is_within(k, key).then(|| format!("{new_key}{}", &k[key.len()..]))
+        };
+        self.gallery.items = std::mem::take(&mut self.gallery.items)
+            .into_iter()
+            .map(|(k, v)| (rekey(&k).unwrap_or(k), v))
+            .collect();
+        self.gallery.folders = std::mem::take(&mut self.gallery.folders)
+            .into_iter()
+            .map(|(k, v)| (rekey(&k).unwrap_or(k), v))
+            .collect();
+        for missing in &mut self.missing {
+            if let Some(k) = rekey(missing) {
+                *missing = k;
+            }
+        }
+        if let Some(f) = self.gallery.folders.get_mut(parent)
+            && let Some(n) = f.order.iter_mut().find(|n| *n == current)
+        {
+            *n = name.to_string();
+        }
+        Ok(new_key)
+    }
+
     /// Creates a sub-folder on disk and appends it to the parent's order.
     pub fn create_folder(&mut self, parent: &str, name: &str) -> Result<String, ProjectError> {
         let name = name.trim();
@@ -1006,5 +1104,90 @@ mod tests {
         let (reopened, report) = Project::open(&root).unwrap();
         assert!(report.added_items.is_empty() && report.added_folders.is_empty());
         assert_eq!(reopened.children(""), ["Day 10", "a.jpg"]);
+    }
+
+    #[test]
+    fn renaming_a_folder_keeps_everything_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        let day = project.create_folder("", "Day 1").unwrap();
+        let beach = project.create_folder(&day, "Beach").unwrap();
+        project.create_folder("", "Day 10").unwrap();
+        for (folder, name) in [
+            ("", "a.jpg"),
+            (day.as_str(), "b.jpg"),
+            (beach.as_str(), "c.jpg"),
+        ] {
+            fs::write(project.path_of(&join_key(folder, name)), name).unwrap();
+            let item = Item {
+                caption: format!("caption of {name}"),
+                ..Item::default()
+            };
+            project.add_item(folder, name, item);
+        }
+        fs::write(root.join("Day 10/x.jpg"), "x").unwrap();
+        project.add_item("Day 10", "x.jpg", Item::default());
+
+        // Taken names are refused and explained, ignoring case.
+        let problem = |p: &Project, name: &str| p.folder_name_problem("Day 1", name);
+        let taken = problem(&project, "day 10").unwrap();
+        assert!(
+            taken.contains("already a folder called “Day 10” in the gallery"),
+            "{taken}"
+        );
+        assert!(
+            problem(&project, "A.JPG")
+                .unwrap()
+                .contains("a picture called “a.jpg”")
+        );
+        assert!(problem(&project, "  ").is_some());
+        assert!(problem(&project, ".hidden").unwrap().contains("dot"));
+        assert!(problem(&project, "a/b").unwrap().contains("“/”"));
+        assert!(problem(&project, "why?").unwrap().contains("“?”"));
+        // Its own name, or just different capitals, is fine.
+        assert_eq!(problem(&project, "Day 1"), None);
+        assert_eq!(problem(&project, "DAY 1"), None);
+        assert_eq!(
+            project.folder_name_problem(&beach, "Day 10"),
+            None,
+            "only siblings count"
+        );
+        assert!(project.rename_folder("Day 1", "Day 10").is_err());
+        assert!(root.join("Day 1").exists(), "nothing changed");
+
+        let new = project.rename_folder("Day 1", " Arrival ").unwrap();
+        assert_eq!(new, "Arrival");
+        assert_eq!(
+            project.children(""),
+            ["Arrival", "Day 10", "a.jpg"],
+            "same place"
+        );
+        assert_eq!(project.children("Arrival"), ["Beach", "b.jpg"]);
+        assert_eq!(
+            project.gallery.items["Arrival/Beach/c.jpg"].caption,
+            "caption of c.jpg"
+        );
+        assert!(project.is_folder("Arrival/Beach"));
+        assert!(!project.is_folder("Day 1") && !project.is_folder("Day 1/Beach"));
+        assert!(root.join("Arrival/Beach/c.jpg").exists() && !root.join("Day 1").exists());
+        // "Day 10" isn't inside "Day 1".
+        assert!(project.gallery.items.contains_key("Day 10/x.jpg"));
+
+        // Only capitals: allowed, even though the disk ignores them.
+        assert_eq!(
+            project.rename_folder("Arrival", "ARRIVAL").unwrap(),
+            "ARRIVAL"
+        );
+        let names: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(names.contains(&"ARRIVAL".to_string()), "{names:?}");
+
+        project.save().unwrap();
+        let (reopened, report) = Project::open(&root).unwrap();
+        assert!(report.added_items.is_empty() && report.missing_items.is_empty());
+        assert_eq!(reopened.children(""), ["ARRIVAL", "Day 10", "a.jpg"]);
     }
 }

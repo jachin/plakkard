@@ -27,11 +27,12 @@ pub enum Command {
     MoveLater,
     MoveToFolder,
     SortByDate,
+    RenameFolder,
     Remove,
 }
 
 impl Command {
-    const ALL: [Command; 17] = [
+    const ALL: [Command; 18] = [
         Command::About,
         Command::Settings,
         Command::Quit,
@@ -48,6 +49,7 @@ impl Command {
         Command::MoveLater,
         Command::MoveToFolder,
         Command::SortByDate,
+        Command::RenameFolder,
         Command::Remove,
     ];
 
@@ -78,6 +80,8 @@ pub struct State {
     pub can_file: bool,
     /// The folder has pictures to sort.
     pub can_sort: bool,
+    /// A folder is selected or shown (not the gallery itself).
+    pub can_rename: bool,
 }
 
 /// Whether `command` can run now. Commands that aren't are greyed out in the
@@ -96,11 +100,12 @@ pub fn enabled(command: Command, s: &State) -> bool {
         Remove => project && s.can_remove,
         MoveToFolder => project && s.can_file,
         SortByDate => project && s.can_sort,
+        RenameFolder => project && s.can_rename,
     }
 }
 
 /// The app-wide ⌘-keys (⌘ is Ctrl on Windows). The project's own keys
-/// (⌘1/⌘2/⌘3/⌘E/⌘D/⇧⌘M/⇧⌘D) are taken by the project view.
+/// (⌘1/⌘2/⌘3/⌘E/⌘D/⌘R/⇧⌘M/⇧⌘D) are taken by the project view.
 pub fn shortcut(key: &Key, m: Modifiers) -> Option<Command> {
     if !m.command() || m.alt() {
         return None;
@@ -270,6 +275,12 @@ mod native {
                     Command::MoveToFolder,
                     "&Move to Folder…",
                     Some((shift_cmd, Code::KeyM)),
+                ),
+                &item(
+                    i,
+                    Command::RenameFolder,
+                    "Rename Folder…",
+                    Some((cmd, Code::KeyR)),
                 ),
                 &item(
                     i,

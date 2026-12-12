@@ -258,6 +258,7 @@ impl App {
             Command::MoveLater => self.update_project(P::MoveSelected(1)),
             Command::MoveToFolder => self.update_project(P::Shortcut(Shortcut::MoveToFolder)),
             Command::SortByDate => self.update_project(P::Shortcut(Shortcut::SortByDate)),
+            Command::RenameFolder => self.update_project(P::Shortcut(Shortcut::RenameFolder)),
             Command::Remove => self.update_project(P::Remove),
         }
     }
