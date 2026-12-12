@@ -25,7 +25,7 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 
 ## Keyboard shortcuts
 
-⌘ is Ctrl on Windows.
+⌘ is Ctrl and ⌥ (Option) is Alt on Windows.
 
 | Keys | Organize | Captions |
 |---|---|---|
@@ -33,9 +33,12 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 | ⌘E / ⌘D | Write the selected picture's caption / description (switches to Captions) | Jump to the caption / description |
 | Tab / Shift+Tab | Next / previous text field | same |
 | Arrows | Move the selection (↑/↓ by a row) | Previous / next picture |
+| Shift+arrows, Shift+click | Select more: a range | same |
+| ⌘+click | Add a card to the selection, or take it out | same |
 | ↑ / ↓ while typing a caption | — | Previous / next picture |
 | Return | Open the folder, or write about the picture | Start typing the caption; in the caption, next picture |
-| Shift+← / → | Move the picture earlier / later | same |
+| ⌥← / ⌥→ | Move the selected pictures earlier / later | same |
+| ⌫ or Delete | Remove the selected pictures (asks first, unless you ticked “Don't ask again”) | same, when not typing |
 | Esc | Leave a text field | same |
 
 ## Immich setup

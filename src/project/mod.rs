@@ -14,6 +14,10 @@ pub use gallery::{GALLERY_FILE, GalleryFile, Item, join_key};
 /// every photo is a JPEG and every video an MP4.
 const MEDIA_EXTENSIONS: &[&str] = &["jpg", "jpeg", "mp4"];
 
+/// Hidden folder in a project where removed pictures go. Reconcile skips
+/// names starting with a dot, so they stay out of the gallery.
+pub const REMOVED_DIR: &str = ".removed";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
     #[error("{0} is not a gallery project (no {GALLERY_FILE})")]
@@ -191,21 +195,68 @@ impl Project {
             .unwrap_or(&[])
     }
 
-    /// Moves the child at `index` in `folder` by `delta` places.
-    /// Returns false if the move is out of range.
-    pub fn move_child(&mut self, folder: &str, index: usize, delta: isize) -> bool {
+    /// Moves the children of `folder` named in `names` one place earlier
+    /// (`earlier`) or later, together: each one swaps with its neighbour
+    /// unless that one moves too. A run that reaches the end stays there,
+    /// and the others close up behind it. Returns false if nothing moved.
+    pub fn move_children(&mut self, folder: &str, names: &[String], earlier: bool) -> bool {
         let Some(f) = self.gallery.folders.get_mut(folder) else {
             return false;
         };
-        let Some(target) = index.checked_add_signed(delta) else {
-            return false;
+        let order = &mut f.order;
+        let mut moving: Vec<bool> = order.iter().map(|n| names.contains(n)).collect();
+        let mut moved = false;
+        let mut swap = |i: usize, j: usize, moving: &mut Vec<bool>| {
+            order.swap(i, j);
+            moving.swap(i, j);
+            moved = true;
         };
-        if index >= f.order.len() || target >= f.order.len() {
-            return false;
+        if earlier {
+            for i in 1..moving.len() {
+                if moving[i] && !moving[i - 1] {
+                    swap(i - 1, i, &mut moving);
+                }
+            }
+        } else {
+            for i in (1..moving.len()).rev() {
+                if moving[i - 1] && !moving[i] {
+                    swap(i - 1, i, &mut moving);
+                }
+            }
         }
-        let name = f.order.remove(index);
-        f.order.insert(target, name);
-        true
+        moved
+    }
+
+    /// Takes pictures out of the gallery, with their captions and descriptions.
+    /// Their files move into [`REMOVED_DIR`] under the same relative path
+    /// (" 2", " 3"… added if a file of that name was removed before), so they
+    /// are out of the gallery but can still be got back by hand. Keys that
+    /// aren't pictures (folders) are skipped. Stops at the first file that
+    /// can't be moved; everything before it is already removed.
+    pub fn remove_items(&mut self, keys: &[String]) -> io::Result<()> {
+        for key in keys {
+            if !self.gallery.items.contains_key(key) {
+                continue;
+            }
+            let from = self.path_of(key);
+            if from.exists() {
+                let to = unused_path(
+                    &key.split('/')
+                        .fold(self.root.join(REMOVED_DIR), |p, s| p.join(s)),
+                );
+                if let Some(dir) = to.parent() {
+                    fs::create_dir_all(dir)?;
+                }
+                fs::rename(&from, &to)?;
+            }
+            self.gallery.items.remove(key);
+            self.missing.retain(|k| k != key);
+            let (folder, name) = key.rsplit_once('/').unwrap_or(("", key));
+            if let Some(f) = self.gallery.folders.get_mut(folder) {
+                f.order.retain(|n| n != name);
+            }
+        }
+        Ok(())
     }
 
     /// Registers a file that is already on disk in `folder`, appending it to
@@ -242,6 +293,25 @@ impl Project {
             .push(name.to_string());
         Ok(key)
     }
+}
+
+/// `path`, or if that exists, the first free "name 2.ext", "name 3.ext"….
+fn unused_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+    let ext = path.extension().and_then(|e| e.to_str());
+    (2..)
+        .map(|n| {
+            let name = match ext {
+                Some(ext) => format!("{stem} {n}.{ext}"),
+                None => format!("{stem} {n}"),
+            };
+            path.with_file_name(name)
+        })
+        .find(|p| !p.exists())
+        .expect("some number is free")
 }
 
 fn is_media(name: &str) -> bool {
@@ -333,7 +403,9 @@ mod tests {
         assert_eq!(p.children("Day 1"), ["a.MP4", "b.jpg", "Sunset"]);
 
         // User reorders; a new file appears; order is preserved, new file appended.
-        assert!(p.move_child("Day 1", 2, -2));
+        let sunset = ["Sunset".to_string()];
+        assert!(p.move_children("Day 1", &sunset, true));
+        assert!(p.move_children("Day 1", &sunset, true));
         touch(&root.join("Day 1/0-new.jpg"));
         p.reconcile().unwrap();
         assert_eq!(
@@ -359,16 +431,24 @@ mod tests {
     }
 
     #[test]
-    fn move_child_bounds() {
+    fn move_children_moves_together_and_stops_at_the_ends() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("p");
         let mut p = Project::create(&root, "p").unwrap();
-        p.create_folder("", "A").unwrap();
-        p.create_folder("", "B").unwrap();
-        assert!(!p.move_child("", 0, -1));
-        assert!(!p.move_child("", 1, 1));
-        assert!(p.move_child("", 1, -1));
-        assert_eq!(p.children(""), ["B", "A"]);
+        for name in ["A", "B", "C", "D", "E"] {
+            p.create_folder("", name).unwrap();
+        }
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        assert!(p.move_children("", &names(&["B", "D"]), true));
+        assert_eq!(p.children(""), ["B", "A", "D", "C", "E"]);
+        // B is at the start; D closes up behind it.
+        assert!(p.move_children("", &names(&["B", "D"]), true));
+        assert_eq!(p.children(""), ["B", "D", "A", "C", "E"]);
+        assert!(!p.move_children("", &names(&["B", "D"]), true));
+        assert!(p.move_children("", &names(&["B", "D"]), false));
+        assert_eq!(p.children(""), ["A", "B", "D", "C", "E"]);
+        assert!(!p.move_children("", &names(&["E"]), false));
     }
 
     #[test]
@@ -405,5 +485,40 @@ mod tests {
                 "{bad:?} should be rejected"
             );
         }
+    }
+
+    #[test]
+    fn removing_moves_files_aside_and_drops_them_from_the_gallery() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        let day = project.create_folder("", "Day 1").unwrap();
+        for (folder, name) in [("", "a.jpg"), ("", "b.jpg"), (day.as_str(), "c.jpg")] {
+            fs::write(project.path_of(&join_key(folder, name)), name).unwrap();
+            project.add_item(folder, name, Item::default());
+        }
+        // A file of the same name was removed before: keep both.
+        fs::create_dir_all(root.join(REMOVED_DIR)).unwrap();
+        fs::write(root.join(REMOVED_DIR).join("a.jpg"), "older").unwrap();
+
+        let keys = ["a.jpg".to_string(), "Day 1/c.jpg".into(), "Day 1".into()];
+        project.remove_items(&keys).unwrap();
+
+        assert_eq!(project.children(""), ["Day 1", "b.jpg"], "folders are kept");
+        assert!(project.children("Day 1").is_empty());
+        assert!(!project.gallery.items.contains_key("a.jpg"));
+        let removed = root.join(REMOVED_DIR);
+        assert_eq!(
+            fs::read_to_string(removed.join("a 2.jpg")).unwrap(),
+            "a.jpg"
+        );
+        assert_eq!(fs::read_to_string(removed.join("a.jpg")).unwrap(), "older");
+        assert!(removed.join("Day 1").join("c.jpg").exists());
+
+        // Reopening doesn't bring them back.
+        project.save().unwrap();
+        let (reopened, report) = Project::open(&root).unwrap();
+        assert!(report.added_items.is_empty());
+        assert_eq!(reopened.children(""), ["Day 1", "b.jpg"]);
     }
 }

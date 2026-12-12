@@ -18,6 +18,9 @@ pub struct Settings {
     /// Cleared when the user closes the project themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_project: Option<PathBuf>,
+    /// "Don't ask again" was ticked when removing pictures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_remove_confirmation: bool,
 }
 
 fn settings_path() -> Option<PathBuf> {

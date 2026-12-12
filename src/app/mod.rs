@@ -84,6 +84,8 @@ enum Message {
     CloseRequested,
     /// A key press that no widget used (shortcuts).
     Key(iced::keyboard::Key, iced::keyboard::Modifiers),
+    /// The held modifier keys changed (Shift/⌘-click selects more).
+    Modifiers(iced::keyboard::Modifiers),
     Resized(iced::Size),
     /// The last project's folder was checked at startup (`Err` if unreachable).
     ReopenChecked(PathBuf, Result<(), String>),
@@ -143,6 +145,7 @@ impl App {
             iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
                 Some(Message::Key(key, modifiers))
             }
+            iced::keyboard::Event::ModifiersChanged(m) => Some(Message::Modifiers(m)),
             _ => None,
         });
         let heartbeat = match &self.screen {
@@ -163,6 +166,11 @@ impl App {
                 // Shortcuts belong to the project screen, not to an open dialog.
                 if self.overlay.is_none() && matches!(self.screen, Screen::Project(_)) {
                     return self.update_project(project_view::Message::Key(key, modifiers));
+                }
+            }
+            Message::Modifiers(m) => {
+                if matches!(self.screen, Screen::Project(_)) {
+                    return self.update_project(project_view::Message::Modifiers(m));
                 }
             }
             Message::Resized(size) => {

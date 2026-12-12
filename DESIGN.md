@@ -263,7 +263,10 @@ exiv2 to confirm compatibility with the blog script.
   (photos with the `image` crate, upright per Exif orientation; videos as one
   ffmpeg frame) and cached in the OS cache folder, keyed by path, size and
   modification time — never written to the shared project.
-- The selection is shared by both tabs.
+- The selection is shared by both tabs. Several cards can be selected:
+  Shift+click or Shift+arrows select a range from the anchor, ⌘+click
+  (Ctrl) adds or takes away one. One of them is the current card — the one
+  the caption editor shows and the arrows move from.
 - Keyboard (⌘ is Ctrl on Windows/Linux):
   - ⌘1 / ⌘2: Organize / Captions — even while typing. A wrapper widget
     (`app/shortcuts.rs`) takes these before text fields, which would
@@ -273,14 +276,23 @@ exiv2 to confirm compatibility with the blog script.
     means the folder's first picture). Also taken by the wrapper.
   - Tab / Shift+Tab: next / previous text field (the wrapper takes Tab
     too, so the description never gets a tab character).
-  - Organize: arrows move the selection (↑/↓ by a row), Return opens,
-    Shift+←/→ moves the selected card earlier/later.
+  - Organize: arrows move the selection (↑/↓ by a row; with Shift they
+    select more), Return opens.
   - Captions: ↑/↓ (and ←/→ outside a text field) previous/next picture —
     ↑/↓ also while typing a caption; Return in the caption field goes to the
-    next picture; Esc leaves a text field; Shift+←/→ reorders.
+    next picture; Esc leaves a text field.
+  - Both: ⌥←/→ (Alt) moves the selected cards one place, together; ⌫ or
+    Delete (also ⌘⌫, as in Finder) removes the selected pictures.
   - Shortcuts only see keys no text field used, so typing is never hijacked.
+- Removing pictures: asks first, in an in-app dialog with “Don't ask
+  again” (kept in the user's settings as `skipRemoveConfirmation`; there's
+  no place in the app to turn it back on yet). The files move into the
+  project's hidden `.removed/` folder (same relative path, " 2" added on a
+  name clash) — reconcile skips dot-folders, so they stay out, but nothing
+  is lost for good. gallery.json is saved at once, since the files moved.
+  Selected folders are never removed. `.removed/` is never cleaned up yet.
 - Iced has no built-in drag-and-drop reordering; Earlier/Later buttons and
-  Shift+arrows for now, drag reordering as a custom widget later.
+  ⌥+arrows for now, drag reordering as a custom widget later.
 - Iced has no video player widget (the community one pulls in GStreamer).
   Videos show a poster frame; "Play" opens the file in the OS default player.
 

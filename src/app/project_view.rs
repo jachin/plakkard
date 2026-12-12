@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use futures_util::StreamExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{
-    button, column, container, image, mouse_area, pick_list, row, rule, scrollable, space, text,
-    text_editor, text_input,
+    button, center, checkbox, column, container, image, mouse_area, opaque, pick_list, row, rule,
+    scrollable, space, stack, text, text_editor, text_input,
 };
 use iced::{ContentFit, Element, Length, Size as WindowSize, Task, keyboard, mouse};
 
@@ -17,7 +17,8 @@ const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 use crate::import::Imported;
 use crate::project::lock::{self, LockError, LockInfo, ProjectLock};
-use crate::project::{Item, Project, ProjectError, join_key};
+use crate::project::{Item, Project, ProjectError, REMOVED_DIR, join_key};
+use crate::settings::Settings;
 use crate::thumbs::{self, Size};
 
 use super::shortcuts::Shortcuts;
@@ -28,17 +29,26 @@ pub enum Message {
     /// A key taken before text fields see it; see [`shortcut`].
     Shortcut(Shortcut),
     SelectFolder(String),
+    /// A click on a card or list row (Shift adds a range, ⌘ toggles).
     SelectItem(String),
     /// Double-clicked in Organize: open a folder, or write about a picture.
     Open(String),
     /// Previous (-1) or next (+1) picture in the Captions view.
     Step(isize),
-    /// Move the selected card earlier (-1) or later (+1) in its folder.
+    /// Move the selected cards earlier (-1) or later (+1) in their folder.
     MoveSelected(isize),
+    /// Remove the selected pictures (asks first, unless told not to).
+    Remove,
+    /// The "Don't ask again" box in the remove dialog.
+    RemoveDontAsk(bool),
+    /// The remove dialog's answer.
+    RemoveConfirmed(bool),
     /// Return in the caption field: on to the next picture.
     CaptionSubmitted,
     /// A key press no text field used.
     Key(keyboard::Key, keyboard::Modifiers),
+    /// The held modifier keys changed.
+    Modifiers(keyboard::Modifiers),
     /// Scroll offset and visible height of the Organize grid / Captions list.
     GridScrolled(f32, f32),
     ListScrolled(f32, f32),
@@ -74,11 +84,30 @@ struct ImportProgress {
     failures: Vec<(String, String)>,
 }
 
+/// Asking before pictures are removed.
+struct RemoveDialog {
+    /// The pictures to remove, in folder order.
+    keys: Vec<String>,
+    /// Selected folders, which are kept.
+    folders: usize,
+    dont_ask: bool,
+}
+
 pub struct ProjectView {
     project: Project,
     lock: LockState,
     folder: String,
+    /// The current card: the one the caption editor shows and the arrow keys
+    /// move from. Always part of `selection` when there is one.
     item: Option<String>,
+    /// Every selected card in the current folder (Shift / ⌘ add more).
+    selection: Vec<String>,
+    /// Where a Shift range starts.
+    anchor: Option<String>,
+    /// Modifier keys held right now, for clicks.
+    modifiers: keyboard::Modifiers,
+    remove_dialog: Option<RemoveDialog>,
+    ask_before_removing: bool,
     caption: String,
     description: text_editor::Content,
     dirty: bool,
@@ -117,6 +146,12 @@ impl ProjectView {
             lock,
             folder: String::new(),
             item: None,
+            selection: Vec::new(),
+            anchor: None,
+            modifiers: keyboard::Modifiers::empty(),
+            remove_dialog: None,
+            // Tests never read or write the user's real settings.
+            ask_before_removing: cfg!(test) || !Settings::load().skip_remove_confirmation,
             caption: String::new(),
             description: text_editor::Content::new(),
             dirty: false,
@@ -269,12 +304,23 @@ impl ProjectView {
                 self.grid_viewport = None;
                 self.list_viewport = None;
             }
-            Message::SelectItem(key) => self.select_item(Some(key)),
+            Message::SelectItem(key) => self.click(key),
             Message::Open(key) => return Ok(self.open(key)),
-            Message::Step(delta) => return Ok(self.step(delta)),
+            Message::Step(delta) => return Ok(self.step(delta, false)),
             Message::MoveSelected(delta) => return Ok(self.move_selected(delta)),
-            Message::CaptionSubmitted => return Ok(self.step(1)),
-            Message::Key(key, modifiers) => return Ok(self.on_key(key, modifiers)),
+            Message::Remove => return self.request_remove(),
+            Message::RemoveDontAsk(checked) => {
+                if let Some(dialog) = &mut self.remove_dialog {
+                    dialog.dont_ask = checked;
+                }
+            }
+            Message::RemoveConfirmed(yes) => return self.confirm_remove(yes),
+            Message::CaptionSubmitted => return Ok(self.step(1, false)),
+            Message::Key(key, modifiers) => {
+                self.modifiers = modifiers;
+                return self.on_key(key, modifiers);
+            }
+            Message::Modifiers(modifiers) => self.modifiers = modifiers,
             Message::GridScrolled(offset, height) => self.grid_viewport = Some((offset, height)),
             Message::ListScrolled(offset, height) => self.list_viewport = Some((offset, height)),
             Message::ThumbLoaded(key, result) => {
@@ -414,7 +460,71 @@ impl ProjectView {
         Ok(())
     }
 
+    /// Selects just `key` (or nothing).
     fn select_item(&mut self, key: Option<String>) {
+        self.set_current(key);
+        self.selection = self.item.iter().cloned().collect();
+        self.anchor = self.item.clone();
+    }
+
+    /// A click: Shift selects the range from the anchor, ⌘ (Ctrl) adds or
+    /// takes away one card, a plain click selects just this one.
+    fn click(&mut self, key: String) {
+        if self.modifiers.shift() {
+            self.extend_to(key);
+        } else if self.modifiers.command() {
+            self.toggle(key);
+        } else {
+            self.select_item(Some(key));
+        }
+    }
+
+    /// Selects every card from the anchor to `key`, which becomes current.
+    fn extend_to(&mut self, key: String) {
+        let keys: Vec<String> = self
+            .project
+            .children(&self.folder)
+            .iter()
+            .map(|c| join_key(&self.folder, c))
+            .collect();
+        let anchor = self.anchor.clone().or(self.item.clone());
+        let at = |k: &String| keys.iter().position(|c| c == k);
+        let (Some(from), Some(to)) = (anchor.as_ref().and_then(at), at(&key)) else {
+            return self.select_item(Some(key));
+        };
+        self.selection = keys[from.min(to)..=from.max(to)].to_vec();
+        self.anchor = anchor;
+        self.set_current(Some(key));
+    }
+
+    fn toggle(&mut self, key: String) {
+        if let Some(i) = self.selection.iter().position(|k| *k == key) {
+            self.selection.remove(i);
+            let current = self.selection.last().cloned();
+            self.set_current(current);
+        } else {
+            self.selection.push(key.clone());
+            self.set_current(Some(key.clone()));
+        }
+        self.anchor = Some(key);
+    }
+
+    fn is_selected(&self, key: &str) -> bool {
+        self.selection.iter().any(|k| k == key)
+    }
+
+    /// The selected pictures (not folders), in folder order.
+    fn selected_pictures(&self) -> Vec<String> {
+        self.project
+            .children(&self.folder)
+            .iter()
+            .map(|c| join_key(&self.folder, c))
+            .filter(|k| self.is_selected(k) && self.project.gallery.items.contains_key(k))
+            .collect()
+    }
+
+    /// Makes `key` the current card, loading its text into the editor.
+    fn set_current(&mut self, key: Option<String>) {
         let item = key.as_ref().and_then(|k| self.project.gallery.items.get(k));
         self.caption = item.map(|i| i.caption.clone()).unwrap_or_default();
         self.description =
@@ -437,37 +547,57 @@ impl ProjectView {
     // ----- Keyboard and navigation -----
 
     /// Key presses no text field used. While typing a caption, ↑/↓ still
-    /// arrive (a one-line field has no use for them); ←/→ and Shift+arrows
-    /// stay with the text. ⌘-shortcuts and Tab come through [`shortcut`] instead.
-    fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers) -> Task<Message> {
+    /// arrive (a one-line field has no use for them); ←/→ and ⌫ stay with
+    /// the text. ⌘-shortcuts and Tab come through [`shortcut`] instead.
+    fn on_key(
+        &mut self,
+        key: keyboard::Key,
+        m: keyboard::Modifiers,
+    ) -> Result<Task<Message>, String> {
         use keyboard::Key::Named;
         use keyboard::key::Named as N;
-        if m.command() || m.alt() || m.control() {
-            return Task::none();
-        }
         let Named(named) = key.as_ref() else {
-            return Task::none();
+            return Ok(Task::none());
         };
+        if self.remove_dialog.is_some() {
+            return match named {
+                N::Enter => self.confirm_remove(true),
+                N::Escape => self.confirm_remove(false),
+                _ => Ok(Task::none()),
+            };
+        }
+        // ⌫ or Delete, with or without ⌘ (Finder's ⌘⌫).
+        if matches!(named, N::Backspace | N::Delete) && !m.shift() && !m.alt() {
+            return self.request_remove();
+        }
+        if m.command() || m.control() {
+            return Ok(Task::none());
+        }
         let columns = self.columns() as isize;
-        match (self.tab, named, m.shift()) {
-            (_, N::ArrowLeft, true) => self.move_selected(-1),
-            (_, N::ArrowRight, true) => self.move_selected(1),
-            (Tab::Organize, N::ArrowLeft, false) => self.move_selection(-1),
-            (Tab::Organize, N::ArrowRight, false) => self.move_selection(1),
-            (Tab::Organize, N::ArrowUp, false) => self.move_selection(-columns),
-            (Tab::Organize, N::ArrowDown, false) => self.move_selection(columns),
-            (Tab::Organize, N::Enter, false) => match self.item.clone() {
+        let (more, alt) = (m.shift(), m.alt());
+        Ok(match (self.tab, named) {
+            (_, N::ArrowLeft) if alt => self.move_selected(-1),
+            (_, N::ArrowRight) if alt => self.move_selected(1),
+            _ if alt => Task::none(),
+            (Tab::Organize, N::ArrowLeft) => self.move_selection(-1, more),
+            (Tab::Organize, N::ArrowRight) => self.move_selection(1, more),
+            (Tab::Organize, N::ArrowUp) => self.move_selection(-columns, more),
+            (Tab::Organize, N::ArrowDown) => self.move_selection(columns, more),
+            (Tab::Organize, N::Enter) if !more => match self.item.clone() {
                 Some(key) => self.open(key),
                 None => Task::none(),
             },
-            (Tab::Captions, N::ArrowUp | N::ArrowLeft, false) => self.step(-1),
-            (Tab::Captions, N::ArrowDown | N::ArrowRight, false) => self.step(1),
-            (Tab::Captions, N::Enter, false) => operation::focus(caption_id()),
+            (Tab::Captions, N::ArrowUp | N::ArrowLeft) => self.step(-1, more),
+            (Tab::Captions, N::ArrowDown | N::ArrowRight) => self.step(1, more),
+            (Tab::Captions, N::Enter) if !more => operation::focus(caption_id()),
             _ => Task::none(),
-        }
+        })
     }
 
     fn on_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        if self.remove_dialog.is_some() {
+            return Task::none();
+        }
         match shortcut {
             Shortcut::Tab(tab) => self.show_tab(tab),
             Shortcut::Caption => self.focus_field(Field::Caption),
@@ -528,8 +658,9 @@ impl ProjectView {
         ])
     }
 
-    /// Organize: moves the selection by `delta` cards (±1, or ± a row).
-    fn move_selection(&mut self, delta: isize) -> Task<Message> {
+    /// Organize: moves the selection by `delta` cards (±1, or ± a row);
+    /// with `extend` (Shift) the cards passed over are selected too.
+    fn move_selection(&mut self, delta: isize, extend: bool) -> Task<Message> {
         let children = self.project.children(&self.folder);
         if children.is_empty() {
             return Task::none();
@@ -545,12 +676,17 @@ impl ProjectView {
             Some(at) => (at as isize + delta).clamp(0, last),
         };
         let key = join_key(&self.folder, &children[to as usize]);
-        self.select_item(Some(key));
+        if extend && at.is_some() {
+            self.extend_to(key);
+        } else {
+            self.select_item(Some(key));
+        }
         self.reveal_selection()
     }
 
-    /// Captions: previous or next picture, keeping the caption field's focus.
-    fn step(&mut self, delta: isize) -> Task<Message> {
+    /// Captions: previous or next picture, keeping the caption field's focus;
+    /// with `extend` (Shift) keeping the pictures passed over selected.
+    fn step(&mut self, delta: isize, extend: bool) -> Task<Message> {
         let items = self.items_in_folder();
         let at = self
             .item
@@ -559,7 +695,11 @@ impl ProjectView {
         if let Some(at) = at
             && let Some(next) = at.checked_add_signed(delta).and_then(|i| items.get(i))
         {
-            self.select_item(Some(next.clone()));
+            if extend {
+                self.extend_to(next.clone());
+            } else {
+                self.select_item(Some(next.clone()));
+            }
             return Task::batch([
                 self.reveal_selection(),
                 operation::move_cursor_to_end(caption_id()),
@@ -568,25 +708,125 @@ impl ProjectView {
         Task::none()
     }
 
-    /// Moves the selected card earlier or later in its folder.
+    /// Moves the selected cards one place earlier (-1) or later (+1), together.
     fn move_selected(&mut self, delta: isize) -> Task<Message> {
         if !self.editable() {
             return Task::none();
         }
-        let Some(key) = self.item.clone() else {
-            return Task::none();
-        };
-        let children = self.project.children(&self.folder);
-        let Some(index) = children
+        let names: Vec<String> = self
+            .project
+            .children(&self.folder)
             .iter()
-            .position(|c| join_key(&self.folder, c) == key)
-        else {
-            return Task::none();
-        };
-        if self.project.move_child(&self.folder, index, delta) {
+            .filter(|c| self.is_selected(&join_key(&self.folder, c)))
+            .cloned()
+            .collect();
+        if self.project.move_children(&self.folder, &names, delta < 0) {
             self.touch();
         }
         self.reveal_selection()
+    }
+
+    /// Whether [`Self::move_selected`] would move anything.
+    fn can_move(&self, delta: isize) -> bool {
+        let selected: Vec<bool> = self
+            .project
+            .children(&self.folder)
+            .iter()
+            .map(|c| self.is_selected(&join_key(&self.folder, c)))
+            .collect();
+        let gap_before = |i: usize| selected[i] && !selected[i - 1];
+        let gap_after = |i: usize| selected[i - 1] && !selected[i];
+        self.editable()
+            && (1..selected.len()).any(|i| {
+                if delta < 0 {
+                    gap_before(i)
+                } else {
+                    gap_after(i)
+                }
+            })
+    }
+
+    /// ⌫ or the Remove button: asks first, unless "Don't ask again" was ticked.
+    fn request_remove(&mut self) -> Result<Task<Message>, String> {
+        let keys = self.selected_pictures();
+        if !self.editable() || keys.is_empty() {
+            return Ok(Task::none());
+        }
+        if !self.ask_before_removing {
+            return self.remove_now(keys);
+        }
+        let folders = self
+            .selection
+            .iter()
+            .filter(|k| self.project.is_folder(k))
+            .count();
+        self.remove_dialog = Some(RemoveDialog {
+            keys,
+            folders,
+            dont_ask: false,
+        });
+        // Out of any text field, so Return and Esc reach the dialog.
+        Ok(operation::focus(iced::widget::Id::new("no-field")))
+    }
+
+    fn confirm_remove(&mut self, yes: bool) -> Result<Task<Message>, String> {
+        let Some(dialog) = self.remove_dialog.take() else {
+            return Ok(Task::none());
+        };
+        if !yes {
+            return Ok(Task::none());
+        }
+        let mut remembered = Ok(());
+        if dialog.dont_ask {
+            self.ask_before_removing = false;
+            if !cfg!(test) {
+                remembered = Settings::update(|s| s.skip_remove_confirmation = true).map(|_| ());
+            }
+        }
+        let task = self.remove_now(dialog.keys)?;
+        remembered.map_err(|e| format!("Couldn't remember “Don't ask again”: {e}"))?;
+        Ok(task)
+    }
+
+    /// Removes the pictures and saves at once (their files have moved), then
+    /// selects the card after them, or before them at the end of the folder.
+    fn remove_now(&mut self, keys: Vec<String>) -> Result<Task<Message>, String> {
+        let around = match self.tab {
+            Tab::Organize => self
+                .project
+                .children(&self.folder)
+                .iter()
+                .map(|c| join_key(&self.folder, c))
+                .collect(),
+            Tab::Captions => self.items_in_folder(),
+        };
+        let kept = |k: &&String| !keys.contains(k);
+        let next = around
+            .iter()
+            .rposition(|k| keys.contains(k))
+            .and_then(|last| {
+                around[last + 1..]
+                    .iter()
+                    .find(kept)
+                    .or_else(|| around[..last].iter().rev().find(kept))
+                    .cloned()
+            });
+
+        let removed = self.project.remove_items(&keys);
+        let items = &self.project.gallery.items;
+        self.thumbs.retain(|k, _| items.contains_key(k));
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|(k, _)| !items.contains_key(k))
+        {
+            self.preview = None;
+        }
+        self.select_item(next);
+        let saved = self.persist_if_editable();
+        removed.map_err(|e| format!("Couldn't remove a picture: {e}"))?;
+        saved?;
+        Ok(self.reveal_selection())
     }
 
     /// Cards per row in the Organize grid, from the window width.
@@ -639,7 +879,16 @@ impl ProjectView {
             Tab::Captions => self.captions_view(),
         };
         let screen = column![self.header(connected), rule::horizontal(1), body];
-        Shortcuts::new(screen, |key, m| shortcut(key, m).map(Message::Shortcut)).into()
+        let screen: Element<'_, Message> =
+            Shortcuts::new(screen, |key, m| shortcut(key, m).map(Message::Shortcut)).into();
+        let Some(dialog) = &self.remove_dialog else {
+            return screen;
+        };
+        let dim = center(remove_dialog(dialog)).style(|_| container::Style {
+            background: Some(iced::Color::BLACK.scale_alpha(0.35).into()),
+            ..Default::default()
+        });
+        stack![screen, opaque(dim)].into()
     }
 
     fn header(&self, connected: bool) -> Element<'_, Message> {
@@ -788,35 +1037,30 @@ impl ProjectView {
             .iter()
             .filter(|k| !self.project.gallery.items[*k].caption.trim().is_empty())
             .count();
-        let selected_index = self.item.as_ref().and_then(|k| {
-            children
-                .iter()
-                .position(|c| join_key(&self.folder, c) == *k)
-        });
-        let can_move = self.editable() && selected_index.is_some();
+        let selected = self.selection.len();
+        let mut counts = format!("{} picture(s), {captioned} with a caption", items.len());
+        if selected > 1 {
+            counts.push_str(&format!(" · {selected} selected"));
+        }
+        let can_remove = self.editable() && !self.selected_pictures().is_empty();
         let toolbar = row![
             text(folder_label(&self.folder)).size(16),
+            text(counts).size(12).style(text::secondary),
+            space::horizontal(),
             text(format!(
-                "{} picture(s), {captioned} with a caption",
-                items.len()
+                "Arrows select (Shift: more) · Return opens · {ALT}←/→ moves · {DELETE} removes"
             ))
             .size(12)
             .style(text::secondary),
-            space::horizontal(),
-            text("Arrows select · Return opens · Shift+←/→ moves")
-                .size(12)
-                .style(text::secondary),
             button(text("◀ Earlier").size(13))
                 .style(button::secondary)
-                .on_press_maybe(
-                    (can_move && selected_index > Some(0)).then_some(Message::MoveSelected(-1))
-                ),
+                .on_press_maybe(self.can_move(-1).then_some(Message::MoveSelected(-1))),
             button(text("Later ▶").size(13))
                 .style(button::secondary)
-                .on_press_maybe(
-                    (can_move && selected_index < Some(children.len().saturating_sub(1)))
-                        .then_some(Message::MoveSelected(1))
-                ),
+                .on_press_maybe(self.can_move(1).then_some(Message::MoveSelected(1))),
+            button(text("Remove").size(13))
+                .style(button::secondary)
+                .on_press_maybe(can_remove.then_some(Message::Remove)),
         ]
         .spacing(10)
         .align_y(iced::Center);
@@ -858,7 +1102,7 @@ impl ProjectView {
     }
 
     fn folder_card<'a>(&self, key: String, name: &'a str) -> Element<'a, Message> {
-        let selected = self.item.as_deref() == Some(key.as_str());
+        let selected = self.is_selected(&key);
         let count = self.project.children(&key).len();
         let face = container(
             column![
@@ -892,7 +1136,7 @@ impl ProjectView {
 
     fn picture_card<'a>(&'a self, key: String, name: &'a str) -> Element<'a, Message> {
         let item = &self.project.gallery.items[&key];
-        let selected = self.item.as_deref() == Some(key.as_str());
+        let selected = self.is_selected(&key);
         let caption = item.caption.trim();
         let caption: Element<'_, Message> = if caption.is_empty() {
             text("No caption yet")
@@ -1002,7 +1246,7 @@ impl ProjectView {
             } else {
                 text(truncate(item.caption.trim(), 60)).size(12).into()
             };
-            let selected = self.item.as_deref() == Some(key.as_str());
+            let selected = self.is_selected(&key);
             button(
                 row![
                     self.picture(&key, LIST_THUMB, Size::Thumb),
@@ -1086,10 +1330,11 @@ impl ProjectView {
                 .placeholder("Description")
                 .on_action(Message::DescriptionEdited)
                 .height(Length::Fill),
-            text(
+            text(format!(
                 "↑/↓: previous/next picture, also while typing a caption · Return: next · \
-                 Tab: next field · Esc leaves a text field · Shift+←/→ moves the picture"
-            )
+                 Tab: next field · Esc leaves a text field · {ALT}←/→ moves the picture · \
+                 {DELETE} removes it"
+            ))
             .size(11)
             .style(text::secondary),
         ]
@@ -1214,6 +1459,71 @@ const CMD: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+"
 };
+/// Option on a Mac.
+const ALT: &str = if cfg!(target_os = "macos") {
+    "⌥"
+} else {
+    "Alt+"
+};
+const DELETE: &str = if cfg!(target_os = "macos") {
+    "⌫"
+} else {
+    "Delete"
+};
+
+fn remove_dialog(dialog: &RemoveDialog) -> Element<'_, Message> {
+    let title = match dialog.keys.len() {
+        1 => "Remove this picture?".to_string(),
+        n => format!("Remove {n} pictures?"),
+    };
+    let mut body = column![
+        text(title).size(18),
+        text(format!(
+            "They come out of the gallery, with their captions and descriptions. The \
+             files move to the hidden “{REMOVED_DIR}” folder in the project, so they \
+             can still be got back by hand."
+        ))
+        .size(13),
+    ]
+    .spacing(12);
+    if dialog.folders > 0 {
+        body = body.push(
+            text("Selected folders are kept.")
+                .size(13)
+                .style(text::secondary),
+        );
+    }
+    let buttons = row![
+        checkbox(dialog.dont_ask)
+            .label("Don't ask again")
+            .on_toggle(Message::RemoveDontAsk),
+        space::horizontal(),
+        button("Cancel")
+            .style(button::secondary)
+            .on_press(Message::RemoveConfirmed(false)),
+        button("Remove")
+            .style(button::danger)
+            .on_press(Message::RemoveConfirmed(true)),
+    ]
+    .spacing(8)
+    .align_y(iced::Center);
+    container(body.push(buttons))
+        .padding(20)
+        .max_width(440)
+        .style(|t: &iced::Theme| {
+            let palette = t.extended_palette();
+            container::Style {
+                background: Some(palette.background.base.color.into()),
+                border: iced::Border {
+                    color: palette.background.strong.color,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
 
 fn grid_id() -> iced::widget::Id {
     iced::widget::Id::new("grid")
@@ -1507,7 +1817,7 @@ mod tests {
             "stops at the last card"
         );
 
-        press(&mut view, arrow(Named::ArrowLeft), Modifiers::SHIFT);
+        press(&mut view, arrow(Named::ArrowLeft), Modifiers::ALT);
         assert_eq!(
             view.project.children(""),
             [
@@ -1589,5 +1899,63 @@ mod tests {
         send(&mut view, Message::Shortcut(Shortcut::Description));
         assert_eq!(view.tab, Tab::Captions);
         assert_eq!(view.item.as_deref(), Some("a.jpg"));
+    }
+
+    #[test]
+    fn select_several_then_move_and_remove_them() {
+        use keyboard::key::Named;
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for name in ["a", "b", "c", "d", "e"] {
+            let file = format!("{name}.jpg");
+            std::fs::write(root.join(&file), b"").unwrap();
+            project.add_item("", &file, Item::default());
+        }
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        let key = |n| Message::Key(Key::Named(n), Modifiers::empty());
+        let with = |n, m| Message::Key(Key::Named(n), m);
+
+        // Click b, Shift+→ adds c, ⌘-click e adds e.
+        send(&mut view, Message::SelectItem("b.jpg".into()));
+        send(&mut view, with(Named::ArrowRight, Modifiers::SHIFT));
+        send(&mut view, Message::Modifiers(Modifiers::COMMAND));
+        send(&mut view, Message::SelectItem("e.jpg".into()));
+        send(&mut view, Message::Modifiers(Modifiers::empty()));
+        assert_eq!(view.selected_pictures(), ["b.jpg", "c.jpg", "e.jpg"]);
+
+        // Option+← moves them all one place earlier.
+        send(&mut view, with(Named::ArrowLeft, Modifiers::ALT));
+        assert_eq!(
+            view.project.children(""),
+            ["b.jpg", "c.jpg", "a.jpg", "e.jpg", "d.jpg"]
+        );
+
+        // ⌫ asks first; Esc keeps them.
+        send(&mut view, key(Named::Backspace));
+        assert_eq!(view.remove_dialog.as_ref().unwrap().keys.len(), 3);
+        send(&mut view, key(Named::Escape));
+        assert!(view.remove_dialog.is_none());
+        assert_eq!(view.project.children("").len(), 5);
+
+        // ⌫ again, tick "Don't ask again", Return removes them.
+        send(&mut view, key(Named::Backspace));
+        send(&mut view, Message::RemoveDontAsk(true));
+        send(&mut view, key(Named::Enter));
+        assert_eq!(view.project.children(""), ["a.jpg", "d.jpg"]);
+        assert!(root.join(REMOVED_DIR).join("e.jpg").exists());
+        assert_eq!(view.item.as_deref(), Some("d.jpg"), "the card after them");
+        let (saved, _) = Project::open(&root).unwrap();
+        assert_eq!(saved.children(""), ["a.jpg", "d.jpg"], "saved at once");
+
+        // Now it doesn't ask.
+        send(&mut view, key(Named::Delete));
+        assert!(view.remove_dialog.is_none());
+        assert_eq!(view.project.children(""), ["a.jpg"]);
     }
 }
