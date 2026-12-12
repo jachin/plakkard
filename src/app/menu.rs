@@ -68,8 +68,10 @@ pub struct State {
     pub editable: bool,
     pub can_move_earlier: bool,
     pub can_move_later: bool,
-    /// Pictures are selected (and can be moved to a folder or removed).
+    /// Pictures are selected (and can be removed).
     pub can_remove: bool,
+    /// Pictures or folders are selected (and can be moved to a folder).
+    pub can_file: bool,
 }
 
 /// Whether `command` can run now. Commands that aren't are greyed out in the
@@ -84,7 +86,8 @@ pub fn enabled(command: Command, s: &State) -> bool {
         AddFromImmich => project && s.editable,
         MoveEarlier => project && s.can_move_earlier,
         MoveLater => project && s.can_move_later,
-        Remove | MoveToFolder => project && s.can_remove,
+        Remove => project && s.can_remove,
+        MoveToFolder => project && s.can_file,
     }
 }
 

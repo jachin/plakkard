@@ -259,12 +259,14 @@ impl Project {
         Ok(())
     }
 
-    /// Moves pictures into the folder `to`, keeping their captions,
-    /// descriptions and Immich links. They go at the end of `to`'s order; a
-    /// name already taken there gets " 2", " 3"…. Keys that aren't pictures,
-    /// or are in `to` already, are skipped. Each move is recorded in `moved`
-    /// as (old key, new key). Stops at the first file that can't be moved;
-    /// everything before it has moved.
+    /// Moves pictures and folders into the folder `to`. Pictures keep their
+    /// captions, descriptions and Immich links; a folder takes everything in
+    /// it along. They go at the end of `to`'s order; a name already taken
+    /// there gets " 2", " 3"…. Skipped: keys that are neither, ones already
+    /// in `to`, and folders that `to` is inside of (a folder can't go into
+    /// itself). Each move is recorded in `moved` as (old key, new key); keys
+    /// inside a moved folder change with it. Stops at the first one that
+    /// can't be moved; everything before it has moved.
     pub fn move_items(
         &mut self,
         keys: &[String],
@@ -276,10 +278,18 @@ impl Project {
         }
         for key in keys {
             let (folder, name) = key.rsplit_once('/').unwrap_or(("", key));
-            if folder == to || !self.gallery.items.contains_key(key) {
+            let is_folder = self.is_folder(key) && !key.is_empty();
+            if folder == to
+                || !(is_folder || self.gallery.items.contains_key(key))
+                || (is_folder && is_within(to, key))
+            {
                 continue;
             }
-            let target = unused_path(&self.path_of(to).join(name));
+            let target = if is_folder {
+                unused_dir_path(&self.path_of(to).join(name))
+            } else {
+                unused_path(&self.path_of(to).join(name))
+            };
             let new_name = target
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -290,11 +300,26 @@ impl Project {
                 fs::rename(&from, &target)?;
             }
             let new_key = join_key(to, &new_name);
-            let item = self.gallery.items.remove(key).expect("checked above");
-            self.gallery.items.insert(new_key.clone(), item);
+            let rekey = |k: &str| -> Option<String> {
+                if k == key {
+                    Some(new_key.clone())
+                } else {
+                    k.strip_prefix(key.as_str())
+                        .filter(|rest| is_folder && rest.starts_with('/'))
+                        .map(|rest| format!("{new_key}{rest}"))
+                }
+            };
+            self.gallery.items = std::mem::take(&mut self.gallery.items)
+                .into_iter()
+                .map(|(k, v)| (rekey(&k).unwrap_or(k), v))
+                .collect();
+            self.gallery.folders = std::mem::take(&mut self.gallery.folders)
+                .into_iter()
+                .map(|(k, v)| (rekey(&k).unwrap_or(k), v))
+                .collect();
             for missing in &mut self.missing {
-                if missing == key {
-                    *missing = new_key.clone();
+                if let Some(k) = rekey(missing) {
+                    *missing = k;
                 }
             }
             if let Some(f) = self.gallery.folders.get_mut(folder) {
@@ -365,6 +390,31 @@ fn unused_path(path: &Path) -> PathBuf {
         })
         .find(|p| !p.exists())
         .expect("some number is free")
+}
+
+/// A folder `path`, or if that exists, the first free "name 2", "name 3"….
+/// (Unlike [`unused_path`], a dot in a folder name isn't an extension.)
+fn unused_dir_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("folder");
+    (2..)
+        .map(|n| path.with_file_name(format!("{name} {n}")))
+        .find(|p| !p.exists())
+        .expect("some number is free")
+}
+
+/// Whether the key `inner` is `folder` or somewhere inside it.
+pub fn is_within(inner: &str, folder: &str) -> bool {
+    folder.is_empty()
+        || inner == folder
+        || inner
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn is_media(name: &str) -> bool {
@@ -623,5 +673,76 @@ mod tests {
         let (reopened, report) = Project::open(&root).unwrap();
         assert!(report.added_items.is_empty() && report.missing_items.is_empty());
         assert_eq!(reopened.children("Day 1"), ["a.jpg", "a 2.jpg"]);
+    }
+
+    #[test]
+    fn moving_a_folder_takes_everything_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        let day1 = project.create_folder("", "Day 1").unwrap();
+        let day2 = project.create_folder("", "Day 2").unwrap();
+        let evening = project.create_folder(&day1, "Evening").unwrap();
+        project.create_folder(&day2, "Evening").unwrap();
+        for (folder, name) in [(day1.as_str(), "a.jpg"), (evening.as_str(), "b.jpg")] {
+            fs::write(project.path_of(&join_key(folder, name)), name).unwrap();
+            let item = Item {
+                caption: name.into(),
+                ..Default::default()
+            };
+            project.add_item(folder, name, item);
+        }
+
+        // Not into itself or its own sub-folder.
+        let mut moved = Vec::new();
+        project
+            .move_items(std::slice::from_ref(&day1), &evening, &mut moved)
+            .unwrap();
+        project
+            .move_items(std::slice::from_ref(&day1), &day1, &mut moved)
+            .unwrap();
+        assert!(moved.is_empty());
+
+        // Day 1/Evening into Day 2, which has an Evening already.
+        project
+            .move_items(std::slice::from_ref(&evening), &day2, &mut moved)
+            .unwrap();
+        assert_eq!(moved, [(evening, "Day 2/Evening 2".to_string())]);
+        assert_eq!(project.children("Day 1"), ["a.jpg"]);
+        assert_eq!(project.children("Day 2"), ["Evening", "Evening 2"]);
+        assert_eq!(project.children("Day 2/Evening 2"), ["b.jpg"]);
+        assert_eq!(
+            project.gallery.items["Day 2/Evening 2/b.jpg"].caption,
+            "b.jpg"
+        );
+        assert!(root.join("Day 2/Evening 2/b.jpg").exists());
+
+        // Day 2 (with both Evenings) into Day 1.
+        moved.clear();
+        project.move_items(&[day2], &day1, &mut moved).unwrap();
+        assert_eq!(project.children(""), ["Day 1"]);
+        assert_eq!(project.children("Day 1"), ["a.jpg", "Day 2"]);
+        assert!(project.is_folder("Day 1/Day 2/Evening 2"));
+        assert!(
+            project
+                .gallery
+                .items
+                .contains_key("Day 1/Day 2/Evening 2/b.jpg")
+        );
+
+        project.save().unwrap();
+        let (reopened, report) = Project::open(&root).unwrap();
+        assert!(report.added_items.is_empty() && report.missing_items.is_empty());
+        assert!(report.added_folders.is_empty());
+        assert_eq!(reopened.gallery, project.gallery);
+    }
+
+    #[test]
+    fn within() {
+        assert!(is_within("Day 1/Evening", "Day 1"));
+        assert!(is_within("Day 1", "Day 1"));
+        assert!(is_within("Day 1", ""));
+        assert!(!is_within("Day 10", "Day 1"));
+        assert!(!is_within("", "Day 1"));
     }
 }

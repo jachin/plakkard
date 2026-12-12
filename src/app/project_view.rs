@@ -17,7 +17,7 @@ const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 use crate::import::Imported;
 use crate::project::lock::{self, LockError, LockInfo, ProjectLock};
-use crate::project::{Item, Project, ProjectError, REMOVED_DIR, join_key};
+use crate::project::{Item, Project, ProjectError, REMOVED_DIR, is_within, join_key};
 use crate::settings::Settings;
 use crate::thumbs::{self, Size};
 
@@ -103,7 +103,8 @@ struct ImportProgress {
 /// Asking before pictures are removed.
 /// Choosing a folder to move the selected pictures to, by keyboard.
 struct FolderChooser {
-    count: usize,
+    /// What's being moved, e.g. "2 pictures and a folder".
+    what: String,
     filter: String,
     /// Index into [`ProjectView::chooser_options`].
     highlighted: usize,
@@ -237,6 +238,7 @@ impl ProjectView {
             can_move_earlier: self.can_move(-1),
             can_move_later: self.can_move(1),
             can_remove: self.editable() && !self.selected_pictures().is_empty(),
+            can_file: self.editable() && !self.selected_cards().is_empty(),
         }
     }
 
@@ -599,7 +601,7 @@ impl ProjectView {
         }
         let draggable = self.tab == Tab::Organize
             && self.editable()
-            && self.project.gallery.items.contains_key(&key)
+            && (self.project.gallery.items.contains_key(&key) || self.project.is_folder(&key))
             && self.is_selected(&key);
         self.drag = draggable.then(|| Drag {
             from: None,
@@ -666,6 +668,44 @@ impl ProjectView {
             .map(|c| join_key(&self.folder, c))
             .filter(|k| self.is_selected(k) && self.project.gallery.items.contains_key(k))
             .collect()
+    }
+
+    /// The selected pictures and folders, in folder order: what moving to
+    /// another folder takes along.
+    fn selected_cards(&self) -> Vec<String> {
+        self.project
+            .children(&self.folder)
+            .iter()
+            .map(|c| join_key(&self.folder, c))
+            .filter(|k| self.is_selected(k))
+            .collect()
+    }
+
+    /// "this picture", "2 pictures and a folder"….
+    fn describe(&self, keys: &[String]) -> String {
+        let folders = keys.iter().filter(|k| self.project.is_folder(k)).count();
+        let pictures = keys.len() - folders;
+        let part = |n: usize, one: &str| match n {
+            0 => None,
+            1 if keys.len() == 1 => Some(format!("this {one}")),
+            1 => Some(format!("a {one}")),
+            n => Some(format!("{n} {one}s")),
+        };
+        match (part(pictures, "picture"), part(folders, "folder")) {
+            (Some(p), Some(f)) => format!("{p} and {f}"),
+            (Some(one), None) | (None, Some(one)) => one,
+            (None, None) => "nothing".into(),
+        }
+    }
+
+    /// Whether `to` can take the selection: not where it is now, and not
+    /// one of the selected folders or inside one.
+    fn can_take(&self, to: &str) -> bool {
+        to != self.folder
+            && !self
+                .selection
+                .iter()
+                .any(|k| self.project.is_folder(k) && is_within(to, k))
     }
 
     /// Makes `key` the current card, loading its text into the editor.
@@ -967,38 +1007,45 @@ impl ProjectView {
     fn move_to_folder(&mut self, to: String) -> Result<Task<Message>, String> {
         self.chooser = None;
         self.drop_target = None;
-        let keys = self.selected_pictures();
-        if !self.editable() || keys.is_empty() || to == self.folder {
+        let keys = self.selected_cards();
+        if !self.editable() || keys.is_empty() || !self.can_take(&to) {
             return Ok(Task::none());
         }
         let next = self.next_after(&keys);
         let mut moved = Vec::new();
         let result = self.project.move_items(&keys, &to, &mut moved);
-        for (old, new) in moved {
-            if let Some(thumb) = self.thumbs.remove(&old) {
-                self.thumbs.insert(new.clone(), thumb);
-            }
-            if let Some((key, _)) = &mut self.preview
-                && *key == old
-            {
-                *key = new;
-            }
+        // Keys inside a moved folder change too.
+        let rekey = |k: &String| {
+            moved.iter().find_map(|(old, new)| {
+                k.strip_prefix(old.as_str())
+                    .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+                    .map(|rest| format!("{new}{rest}"))
+            })
+        };
+        self.thumbs = std::mem::take(&mut self.thumbs)
+            .into_iter()
+            .map(|(k, v)| (rekey(&k).unwrap_or(k), v))
+            .collect();
+        if let Some((key, _)) = &mut self.preview
+            && let Some(new) = rekey(key)
+        {
+            *key = new;
         }
         self.select_item(next);
         let saved = self.persist_if_editable();
-        result.map_err(|e| format!("Couldn't move a picture: {e}"))?;
+        result.map_err(|e| format!("Couldn't move it: {e}"))?;
         saved?;
         Ok(self.reveal_selection())
     }
 
-    /// ⇧⌘M: choose a folder for the selected pictures.
+    /// ⇧⌘M: choose a folder for the selected pictures and folders.
     fn open_chooser(&mut self) -> Task<Message> {
-        let count = self.selected_pictures().len();
-        if !self.editable() || count == 0 {
+        let keys = self.selected_cards();
+        if !self.editable() || keys.is_empty() {
             return Task::none();
         }
         self.chooser = Some(FolderChooser {
-            count,
+            what: self.describe(&keys),
             filter: String::new(),
             highlighted: 0,
             viewport: (0.0, CHOOSER_HEIGHT),
@@ -1009,8 +1056,9 @@ impl ProjectView {
         ])
     }
 
-    /// The folders the chooser offers: every folder but this one, matching
-    /// the filter (any part of the name or path, ignoring case).
+    /// The folders the chooser offers: every one that can take the selection
+    /// (see [`Self::can_take`]), matching the filter (any part of the name or
+    /// path, ignoring case).
     fn chooser_options(&self) -> Vec<FolderChoice> {
         let filter = self
             .chooser
@@ -1019,7 +1067,7 @@ impl ProjectView {
             .unwrap_or_default();
         self.all_folders()
             .into_iter()
-            .filter(|f| f.key != self.folder && f.label.to_lowercase().contains(&filter))
+            .filter(|f| self.can_take(&f.key) && f.label.to_lowercase().contains(&filter))
             .collect()
     }
 
@@ -1131,15 +1179,12 @@ impl ProjectView {
         stack(layers).into()
     }
 
-    /// Follows the pointer during a drag: how many pictures, and where to.
+    /// Follows the pointer during a drag: what's moving, and where to.
     fn drag_badge(&self, at: Point) -> Element<'_, Message> {
-        let count = match self.selected_pictures().len() {
-            1 => "1 picture".to_string(),
-            n => format!("{n} pictures"),
-        };
+        let what = self.describe(&self.selected_cards());
         let (label, ready) = match self.valid_drop_target() {
-            Some(to) => (format!("Move {count} to {}", folder_label(to)), true),
-            None => (count, false),
+            Some(to) => (format!("Move {what} to {}", folder_label(to)), true),
+            None => (capitalize(&what), false),
         };
         let badge =
             container(text(label).size(13))
@@ -1167,23 +1212,20 @@ impl ProjectView {
             .into()
     }
 
-    /// The folder a drag is over, unless it's where the pictures are now.
+    /// The folder a drag is over, if it can take what's dragged.
     fn valid_drop_target(&self) -> Option<&String> {
         self.drag.as_ref().filter(|d| d.started)?;
-        self.drop_target.as_ref().filter(|t| **t != self.folder)
+        self.drop_target.as_ref().filter(|t| self.can_take(t))
     }
 
     fn chooser_dialog(&self, chooser: &FolderChooser) -> Element<'_, Message> {
-        let title = match chooser.count {
-            1 => "Move this picture to…".to_string(),
-            n => format!("Move {n} pictures to…"),
-        };
+        let title = format!("Move {} to…", chooser.what);
         let options = self.chooser_options();
         let list: Element<'_, Message> = if options.is_empty() {
-            text(if self.all_folders().len() > 1 {
-                "No folder matches."
+            text(if chooser.filter.trim().is_empty() {
+                "There's no folder to move it to. Make one in the sidebar first."
             } else {
-                "There are no other folders yet. Make one in the sidebar first."
+                "No folder matches."
             })
             .size(13)
             .style(text::secondary)
@@ -2046,6 +2088,14 @@ fn field_label<'a>(label: &'a str, key: &'static str) -> Element<'a, Message> {
     .into()
 }
 
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 fn folder_label(key: &str) -> String {
     if key.is_empty() {
         "Gallery root".into()
@@ -2426,5 +2476,58 @@ mod tests {
             "saved at once"
         );
         assert!(root.join("Day 2").join("d.jpg").exists());
+    }
+
+    #[test]
+    fn folders_move_too_but_never_into_themselves() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        project.create_folder("", "Day 2").unwrap();
+        project.create_folder("Day 1", "Evening").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        std::fs::write(root.join("Day 1").join("b.jpg"), b"").unwrap();
+        project.add_item("Day 1", "b.jpg", Item::default());
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        let at = |x| Message::PointerMoved(Point::new(x, 10.0));
+
+        // Dragging Day 1 over itself doesn't count as a target; onto Day 2 does.
+        send(&mut view, Message::SelectItem("Day 1".into()));
+        send(&mut view, Message::DropTarget("Day 1".into()));
+        send(&mut view, at(0.0));
+        send(&mut view, at(50.0));
+        assert!(view.valid_drop_target().is_none());
+        send(&mut view, Message::DropTargetLeft("Day 1".into()));
+        send(&mut view, Message::DropTarget("Day 2".into()));
+        send(&mut view, Message::PointerReleased);
+        assert_eq!(view.project.children(""), ["Day 2", "a.jpg"]);
+        assert_eq!(view.project.children("Day 2"), ["Day 1"]);
+        assert!(view.project.gallery.items.contains_key("Day 2/Day 1/b.jpg"));
+
+        // The chooser leaves out a selected folder and what's inside it.
+        send(&mut view, Message::DropTargetLeft("Day 2".into()));
+        send(&mut view, Message::SelectFolder("Day 2".into()));
+        send(&mut view, Message::SelectItem("Day 2/Day 1".into()));
+        send(&mut view, Message::PointerReleased);
+        send(&mut view, Message::Shortcut(Shortcut::MoveToFolder));
+        assert_eq!(view.chooser.as_ref().unwrap().what, "this folder");
+        let keys: Vec<String> = view.chooser_options().into_iter().map(|f| f.key).collect();
+        assert_eq!(
+            keys,
+            [""],
+            "only the root: not Day 2 (here), Day 1 or Day 1/Evening"
+        );
+        send(&mut view, Message::ChooserPick);
+        assert_eq!(view.project.children(""), ["Day 2", "a.jpg", "Day 1"]);
+        assert!(view.project.is_folder("Day 1/Evening"));
+
+        let (saved, report) = Project::open(&root).unwrap();
+        assert!(report.added_folders.is_empty() && report.missing_items.is_empty());
+        assert_eq!(saved.children(""), ["Day 2", "a.jpg", "Day 1"]);
     }
 }

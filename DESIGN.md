@@ -305,16 +305,18 @@ exiv2 to confirm compatibility with the blog script.
   lock first.
 - Settings is a pane in the main window (Iced's single-window
   `application`; a separate window would need `iced::daemon`).
-- Moving pictures to another folder (`Project::move_items`): the files are
-  renamed on disk into the folder (" 2"… on a name clash), their entries
-  keep their text and Immich links under the new key, and they go at the
-  end of the folder. gallery.json is saved at once, as for removing.
-  Selected folders stay put (moving folders isn't supported yet).
+- Moving pictures and folders to another folder (`Project::move_items`):
+  files and folders are renamed on disk into it (" 2"… on a name clash),
+  and their entries — a folder's whole subtree — keep their text and
+  Immich links under the new keys, at the end of the folder. A folder
+  never goes into itself or anything inside it: the chooser leaves those
+  out and a drag over them isn't a target. gallery.json is saved at once,
+  as for removing.
   - Folder chooser (⇧⌘M, also Pictures › Move to Folder…): a dialog listing
     every other folder by path; typing filters it, ↑/↓/Return/Esc are taken
     by a `Shortcuts` wrapper so they work in the filter field.
   - Drag and drop: Iced has none, so it's done by hand. A press on a
-    selected picture in Organize arms a drag; the project view's outer
+    selected card in Organize arms a drag; the project view's outer
     `mouse_area` follows the pointer (only while armed) and becomes a drag
     after 5 px. Folder cards and sidebar folders report enter/exit, which
     gives the drop target; release over one moves the selection there. A
