@@ -260,7 +260,11 @@ impl Client {
         while let Some(chunk) = stream.next().await {
             file.write_all(&chunk?).await?;
         }
-        file.sync_all().await?;
+        // Through to the disk, as far as it allows (see `project::sync`).
+        let file = file.into_std().await;
+        tokio::task::spawn_blocking(move || crate::project::sync(&file))
+            .await
+            .map_err(std::io::Error::other)??;
         Ok(content_type)
     }
 }

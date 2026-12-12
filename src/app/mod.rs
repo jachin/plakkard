@@ -70,8 +70,19 @@ struct App {
 }
 
 enum Screen {
-    Welcome { new_title: String },
+    Welcome {
+        new_title: String,
+        /// The gallery that was open last time, while it's being reopened or
+        /// if it couldn't be.
+        last: Option<LastProject>,
+    },
     Project(Box<ProjectView>),
+}
+
+struct LastProject {
+    path: PathBuf,
+    /// Why it couldn't be opened; `None` while it's being checked.
+    problem: Option<String>,
 }
 
 enum Overlay {
@@ -113,6 +124,10 @@ enum Message {
     Resized(iced::Size),
     /// The last project's folder was checked at startup (`Err` if unreachable).
     ReopenChecked(PathBuf, Result<(), String>),
+    /// Try the last gallery again (its drive may be connected now).
+    RetryReopen,
+    /// Stop offering the last gallery.
+    ForgetLastProject,
     Imported {
         folder: String,
         name: String,
@@ -132,18 +147,19 @@ impl App {
         let reopen = settings
             .last_project
             .clone()
-            .map(|path| {
-                Task::perform(check_reachable(path.clone()), move |r| {
-                    Message::ReopenChecked(path.clone(), r)
-                })
-            })
+            .map(reopen)
             .unwrap_or_else(Task::none);
         let task = Task::batch([Task::done(Message::Started), task, reopen]);
+        let last = settings.last_project.clone().map(|path| LastProject {
+            path,
+            problem: None,
+        });
         let app = Self {
             settings,
             immich: None,
             screen: Screen::Welcome {
                 new_title: String::new(),
+                last,
             },
             overlay: None,
             error: None,
@@ -290,6 +306,7 @@ impl App {
                 // It stays remembered, so it reopens next time.
                 self.screen = Screen::Welcome {
                     new_title: String::new(),
+                    last: None,
                 };
                 return iced::exit();
             }
@@ -342,12 +359,12 @@ impl App {
             }
 
             Message::NewTitleChanged(t) => {
-                if let Screen::Welcome { new_title } = &mut self.screen {
+                if let Screen::Welcome { new_title, .. } = &mut self.screen {
                     *new_title = t;
                 }
             }
             Message::CreateProject => {
-                let Screen::Welcome { new_title } = &self.screen else {
+                let Screen::Welcome { new_title, .. } = &self.screen else {
                     return Task::none();
                 };
                 let name = format!("{}.gallery", new_title.trim());
@@ -364,7 +381,7 @@ impl App {
                 );
             }
             Message::CreateLocationPicked(Some(path)) => {
-                let Screen::Welcome { new_title } = &self.screen else {
+                let Screen::Welcome { new_title, .. } = &self.screen else {
                     return Task::none();
                 };
                 let title = new_title.trim().to_string();
@@ -408,15 +425,33 @@ impl App {
                 if !matches!(self.screen, Screen::Welcome { .. }) {
                     return Task::none();
                 }
-                // Keep remembering it on failure: the drive may just not be mounted yet.
+                // Keep remembering it on failure: the drive may just not be
+                // connected yet. The welcome screen offers to try again.
                 match result.and_then(|()| Project::open(&path).map_err(|e| e.to_string())) {
                     Ok((project, _report)) => return self.show_project(project),
                     Err(e) => {
-                        self.error = Some(format!(
-                            "Couldn't reopen the last gallery, {}: {e}",
-                            path.display()
-                        ))
+                        if let Screen::Welcome { last, .. } = &mut self.screen {
+                            *last = Some(LastProject {
+                                path,
+                                problem: Some(e),
+                            });
+                        }
                     }
+                }
+            }
+            Message::RetryReopen => {
+                if let Screen::Welcome {
+                    last: Some(last), ..
+                } = &mut self.screen
+                {
+                    last.problem = None;
+                    return reopen(last.path.clone());
+                }
+            }
+            Message::ForgetLastProject => {
+                self.remember_project(None);
+                if let Screen::Welcome { last, .. } = &mut self.screen {
+                    *last = None;
                 }
             }
 
@@ -491,6 +526,7 @@ impl App {
                 // Dropping the view drops the lock, which releases it.
                 self.screen = Screen::Welcome {
                     new_title: String::new(),
+                    last: None,
                 };
                 self.overlay = None;
                 self.picker = None;
@@ -634,7 +670,9 @@ impl App {
             ),
             Some(Overlay::About(state)) => about::view(state),
             None => match &self.screen {
-                Screen::Welcome { new_title } => welcome(new_title, self.immich.as_ref()),
+                Screen::Welcome { new_title, last } => {
+                    welcome(new_title, last.as_ref(), self.immich.as_ref())
+                }
                 Screen::Project(v) => {
                     let picker = self
                         .picker
@@ -675,19 +713,73 @@ impl App {
     }
 }
 
-fn welcome<'a>(new_title: &'a str, immich: Option<&'a Connected>) -> Element<'a, Message> {
+/// Checks that the gallery at `path` can be reached, then opens it.
+fn reopen(path: PathBuf) -> Task<Message> {
+    Task::perform(check_reachable(path.clone()), move |r| {
+        Message::ReopenChecked(path.clone(), r)
+    })
+}
+
+/// The last gallery, while it's reopened or when it couldn't be.
+fn last_project(last: &LastProject) -> Element<'_, Message> {
+    let name = last
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| last.path.display().to_string());
+    let Some(problem) = &last.problem else {
+        return text(format!("Opening {name}…"))
+            .size(14)
+            .style(text::secondary)
+            .into();
+    };
+    container(
+        column![
+            text(format!("Couldn't open your last gallery, {name}")).size(16),
+            text(format!("{}: {problem}.", last.path.display())).size(12),
+            text(
+                "If it's on a network drive, connect to the drive (in Finder, or \
+                 File Explorer on Windows), then try again.",
+            )
+            .size(12),
+            row![
+                button("Try again").on_press(Message::RetryReopen),
+                button("Forget it")
+                    .style(button::secondary)
+                    .on_press(Message::ForgetLastProject),
+            ]
+            .spacing(8),
+        ]
+        .spacing(8),
+    )
+    .padding(12)
+    .width(Length::Fill)
+    .style(container::bordered_box)
+    .into()
+}
+
+fn welcome<'a>(
+    new_title: &'a str,
+    last: Option<&'a LastProject>,
+    immich: Option<&'a Connected>,
+) -> Element<'a, Message> {
     let can_create = !new_title.trim().is_empty();
     let connection = match immich {
         Some(c) => c.describe(),
         None => "Not connected to Immich.".into(),
     };
-    container(
-        column![
-            text("Plakkard").size(28),
-            text("Open a gallery project, or create a new one.").size(14),
-            button("Open project…").on_press(Message::OpenProject),
-            rule::horizontal(1),
-            text("New project").size(18),
+    let mut page = column![text("Plakkard").size(28)]
+        .spacing(14)
+        .max_width(560);
+    if let Some(last) = last {
+        page = page.push(last_project(last));
+    }
+    let page = page
+        .push(text("Open a gallery project, or create a new one.").size(14))
+        .push(button("Open project…").on_press(Message::OpenProject))
+        .push(rule::horizontal(1))
+        .push(text("New project").size(18))
+        .push(
             row![
                 text_input("Gallery title", new_title)
                     .id(new_title_id())
@@ -697,7 +789,9 @@ fn welcome<'a>(new_title: &'a str, immich: Option<&'a Connected>) -> Element<'a,
                 button("Create…").on_press_maybe(can_create.then_some(Message::CreateProject)),
             ]
             .spacing(8),
-            rule::horizontal(1),
+        )
+        .push(rule::horizontal(1))
+        .push(
             row![
                 text(connection).size(13).width(Length::Fill),
                 button("Immich connection…")
@@ -706,12 +800,8 @@ fn welcome<'a>(new_title: &'a str, immich: Option<&'a Connected>) -> Element<'a,
             ]
             .spacing(8)
             .align_y(iced::Center),
-        ]
-        .spacing(14)
-        .max_width(560),
-    )
-    .center(Length::Fill)
-    .into()
+        );
+    container(page).center(Length::Fill).into()
 }
 
 fn new_title_id() -> iced::widget::Id {
@@ -814,5 +904,31 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("isn't there"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_last_gallery_can_be_tried_again() {
+        let (mut app, _) = App::new();
+        let path = PathBuf::from("/Volumes/Gone/Trip.gallery");
+        app.screen = Screen::Welcome {
+            new_title: String::new(),
+            last: Some(LastProject {
+                path: path.clone(),
+                problem: None,
+            }),
+        };
+        let problem = |app: &App| match &app.screen {
+            Screen::Welcome { last: Some(l), .. } => Some(l.problem.clone()),
+            _ => None,
+        };
+        let _ = app.update(Message::ReopenChecked(
+            path.clone(),
+            Err("not there".into()),
+        ));
+        assert_eq!(problem(&app), Some(Some("not there".to_string())));
+        // Not as an error banner: on the welcome screen, with Try again.
+        assert_eq!(app.error, None);
+        let _ = app.update(Message::RetryReopen);
+        assert_eq!(problem(&app), Some(None));
     }
 }

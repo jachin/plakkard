@@ -535,9 +535,46 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
-        file.sync_all()?;
+        sync(&file)?;
     }
     fs::rename(&tmp, path)
+}
+
+/// Writes `file` through to the disk, or as far as the disk allows.
+///
+/// On macOS `sync_all` asks for a full sync (`F_FULLFSYNC`, past the drive's
+/// own cache), which network drives (SMB, NFS) refuse with "Operation not
+/// supported". There a plain `fsync` is the best there is, so it falls back
+/// to that.
+pub fn sync(file: &fs::File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(e) if is_unsupported(&e) => plain_fsync(file).or(Err(e)),
+        other => other,
+    }
+}
+
+/// "Operation not supported", which Rust doesn't count as `Unsupported`.
+fn is_unsupported(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
+    e.kind() == io::ErrorKind::Unsupported
+}
+
+#[cfg(unix)]
+fn plain_fsync(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a valid descriptor for as long as `file` lives.
+    match unsafe { libc::fsync(file.as_raw_fd()) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+#[cfg(not(unix))]
+fn plain_fsync(_: &fs::File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
@@ -843,5 +880,37 @@ mod tests {
         assert!(is_within("Day 1", ""));
         assert!(!is_within("Day 10", "Day 1"));
         assert!(!is_within("", "Day 1"));
+    }
+
+    #[test]
+    fn sync_writes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        write_atomic(&path, b"{}").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        sync(&fs::File::open(&path).unwrap()).unwrap();
+    }
+
+    /// Creating a project on a network drive, where macOS refuses a full
+    /// sync. Opt-in, since it writes there (and cleans up):
+    /// `PLAKKARD_NETWORK_DIR=/Volumes/share cargo test -- --ignored network`
+    #[test]
+    #[ignore]
+    fn creates_a_project_on_a_network_drive() {
+        let Ok(dir) = std::env::var("PLAKKARD_NETWORK_DIR") else {
+            return;
+        };
+        let scratch = tempfile::Builder::new()
+            .prefix(".plakkard-test-")
+            .tempdir_in(dir)
+            .unwrap();
+        let root = scratch.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        project.save().unwrap();
+        let lock = lock::ProjectLock::acquire(&root).unwrap();
+        drop(lock);
+        let (reopened, _) = Project::open(&root).unwrap();
+        assert_eq!(reopened.children(""), ["Day 1"]);
     }
 }

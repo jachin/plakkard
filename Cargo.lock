@@ -3873,6 +3873,7 @@ dependencies = [
  "image",
  "kamadak-exif",
  "keyring",
+ "libc",
  "little_exif",
  "muda",
  "objc2 0.6.5",

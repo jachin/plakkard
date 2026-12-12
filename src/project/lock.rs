@@ -103,7 +103,7 @@ impl ProjectLock {
             .create_new(true)
             .open(&path)?;
         file.write_all(&serde_json::to_vec_pretty(&info).expect("lock info serializes"))?;
-        file.sync_all()?;
+        super::sync(&file)?;
         Ok(Self { path, info })
     }
 

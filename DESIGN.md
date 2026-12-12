@@ -130,7 +130,16 @@ Lake Trip 2026.gallery/        ← on the network drive
 }
 ```
 
-Saved atomically: write `gallery.json.tmp`, then rename over the original.
+Saved atomically: write `gallery.json.tmp`, sync it, then rename over the
+original. On macOS a sync is a full sync (`F_FULLFSYNC`), which network
+drives (SMB, NFS) refuse with "Operation not supported" (os error 45); there
+the app falls back to a plain `fsync` (`project::sync`). The same goes for
+the lock file and downloads. `PLAKKARD_NETWORK_DIR=/Volumes/share cargo test
+-- --ignored network` tries it on a real share.
+
+At startup the last project is reopened if its `gallery.json` answers within
+a few seconds. If not (the drive isn't connected yet), the welcome screen
+says so, with Try again and Forget it; it stays remembered until forgotten.
 
 ### Reconciling with the filesystem
 

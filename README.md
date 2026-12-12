@@ -95,7 +95,8 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 
 - [x] Project folders and `gallery.json` (create, open, atomic save, reconcile with disk)
 - [x] Single-editor lock with heartbeat, read-only view, break stale lock
-- [x] Reopen the last project at startup
+- [x] Reopen the last project at startup (Try again when its drive isn't connected yet)
+- [x] Projects on network drives (SMB/NFS)
 - [x] UI: folder tree, ordered contents with move up/down, caption/description editor
 - [x] Immich connection (server URL + API key in keychain, tested before saving)
 - [x] Asset picker: recent, albums, smart search, thumbnails, multi-select,
