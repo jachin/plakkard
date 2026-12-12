@@ -30,6 +30,8 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 | Keys | Organize | Captions |
 |---|---|---|
 | ⌘1 / ⌘2 | Organize / Captions tab (also while typing) | same |
+| ⌘E / ⌘D | Write the selected picture's caption / description (switches to Captions) | Jump to the caption / description |
+| Tab / Shift+Tab | Next / previous text field | same |
 | Arrows | Move the selection (↑/↓ by a row) | Previous / next picture |
 | ↑ / ↓ while typing a caption | — | Previous / next picture |
 | Return | Open the folder, or write about the picture | Start typing the caption; in the caption, next picture |

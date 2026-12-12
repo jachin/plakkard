@@ -268,6 +268,11 @@ exiv2 to confirm compatibility with the blog script.
   - ⌘1 / ⌘2: Organize / Captions — even while typing. A wrapper widget
     (`app/shortcuts.rs`) takes these before text fields, which would
     otherwise insert the "1".
+  - ⌘E / ⌘D: cursor to the end of the selected picture's caption /
+    description, switching to Captions if needed (a selected folder card
+    means the folder's first picture). Also taken by the wrapper.
+  - Tab / Shift+Tab: next / previous text field (the wrapper takes Tab
+    too, so the description never gets a tab character).
   - Organize: arrows move the selection (↑/↓ by a row), Return opens,
     Shift+←/→ moves the selected card earlier/later.
   - Captions: ↑/↓ (and ←/→ outside a text field) previous/next picture —

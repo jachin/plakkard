@@ -25,6 +25,8 @@ use super::shortcuts::Shortcuts;
 #[derive(Debug, Clone)]
 pub enum Message {
     ShowTab(Tab),
+    /// A key taken before text fields see it; see [`shortcut`].
+    Shortcut(Shortcut),
     SelectFolder(String),
     SelectItem(String),
     /// Double-clicked in Organize: open a folder, or write about a picture.
@@ -256,6 +258,7 @@ impl ProjectView {
     fn handle(&mut self, message: Message) -> Result<Task<Message>, String> {
         match message {
             Message::ShowTab(tab) => return Ok(self.show_tab(tab)),
+            Message::Shortcut(shortcut) => return Ok(self.on_shortcut(shortcut)),
             Message::SelectFolder(key) => {
                 self.folder = key;
                 let first = match self.tab {
@@ -435,7 +438,7 @@ impl ProjectView {
 
     /// Key presses no text field used. While typing a caption, ↑/↓ still
     /// arrive (a one-line field has no use for them); ←/→ and Shift+arrows
-    /// stay with the text. ⌘1/⌘2 come through [`tab_shortcut`] instead.
+    /// stay with the text. ⌘-shortcuts and Tab come through [`shortcut`] instead.
     fn on_key(&mut self, key: keyboard::Key, m: keyboard::Modifiers) -> Task<Message> {
         use keyboard::Key::Named;
         use keyboard::key::Named as N;
@@ -462,6 +465,38 @@ impl ProjectView {
             (Tab::Captions, N::Enter, false) => operation::focus(caption_id()),
             _ => Task::none(),
         }
+    }
+
+    fn on_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
+        match shortcut {
+            Shortcut::Tab(tab) => self.show_tab(tab),
+            Shortcut::Caption => self.focus_field(Field::Caption),
+            Shortcut::Description => self.focus_field(Field::Description),
+            Shortcut::FocusNext => operation::focus_next(),
+            Shortcut::FocusPrevious => operation::focus_previous(),
+        }
+    }
+
+    /// Puts the cursor at the end of the caption or description of the
+    /// selected picture, switching to Captions first if needed (with the
+    /// folder's first picture if no picture is selected).
+    fn focus_field(&mut self, field: Field) -> Task<Message> {
+        let reveal = self.show_tab(Tab::Captions);
+        if self.selected_picture().is_none() {
+            return reveal;
+        }
+        let focus = match field {
+            Field::Caption => Task::batch([
+                operation::focus(caption_id()),
+                operation::move_cursor_to_end(caption_id()),
+            ]),
+            Field::Description => {
+                let end = text_editor::Motion::DocumentEnd;
+                self.description.perform(text_editor::Action::Move(end));
+                operation::focus(description_id())
+            }
+        };
+        Task::batch([reveal, focus])
     }
 
     fn show_tab(&mut self, tab: Tab) -> Task<Message> {
@@ -604,7 +639,7 @@ impl ProjectView {
             Tab::Captions => self.captions_view(),
         };
         let screen = column![self.header(connected), rule::horizontal(1), body];
-        Shortcuts::new(screen, |key, m| tab_shortcut(key, m).map(Message::ShowTab)).into()
+        Shortcuts::new(screen, |key, m| shortcut(key, m).map(Message::Shortcut)).into()
     }
 
     fn header(&self, connected: bool) -> Element<'_, Message> {
@@ -1043,16 +1078,17 @@ impl ProjectView {
             text(key.as_str()).size(16),
             text(immich).size(12).style(text::secondary),
             text(conversion).size(12).style(text::secondary),
-            text("Caption").size(13),
+            field_label("Caption", "E"),
             caption,
-            text("Description").size(13),
+            field_label("Description", "D"),
             text_editor(&self.description)
+                .id(description_id())
                 .placeholder("Description")
                 .on_action(Message::DescriptionEdited)
                 .height(Length::Fill),
             text(
                 "↑/↓: previous/next picture, also while typing a caption · Return: next · \
-                 Esc leaves a text field · Shift+←/→ moves the picture"
+                 Tab: next field · Esc leaves a text field · Shift+←/→ moves the picture"
             )
             .size(11)
             .style(text::secondary),
@@ -1191,6 +1227,10 @@ fn caption_id() -> iced::widget::Id {
     iced::widget::Id::new("caption")
 }
 
+fn description_id() -> iced::widget::Id {
+    iced::widget::Id::new("description")
+}
+
 /// Scrolls `id` the least amount that shows the band from `top` to
 /// `top + height`, given its current `(offset, visible height)`.
 fn scroll_into_view<T>(
@@ -1245,19 +1285,64 @@ impl std::fmt::Display for FolderChoice {
     }
 }
 
-/// ⌘1 / ⌘2 (Ctrl elsewhere): the Organize / Captions tab. Taken before any
-/// text field sees the key (see [`Shortcuts`]), so they work while typing.
-/// Not with Alt: AltGr, which types characters on many keyboards, arrives as
-/// Ctrl+Alt on Windows.
-pub fn tab_shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Tab> {
-    if !m.command() || m.alt() {
+/// Keys the app takes before any text field sees them (see [`Shortcuts`]),
+/// so they work while typing. ⌘ is Ctrl on Windows and Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// ⌘1 / ⌘2.
+    Tab(Tab),
+    /// ⌘E: type the caption.
+    Caption,
+    /// ⌘D: type the description.
+    Description,
+    /// Tab / Shift+Tab: the next / previous text field.
+    FocusNext,
+    FocusPrevious,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Field {
+    Caption,
+    Description,
+}
+
+/// Which [`Shortcut`] a key press is, if any. Never with Alt: AltGr, which
+/// types characters such as @ on many keyboards, arrives as Ctrl+Alt on
+/// Windows. Other ⌘-keys (⌘C, ⌘V, ⌘A…) are left to the text fields.
+pub fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut> {
+    use keyboard::Key::{Character, Named};
+    use keyboard::key::Named as N;
+    if m.alt() {
         return None;
     }
+    if m.command() && !m.shift() {
+        return match key.as_ref() {
+            Character("1") => Some(Shortcut::Tab(Tab::Organize)),
+            Character("2") => Some(Shortcut::Tab(Tab::Captions)),
+            Character("e") => Some(Shortcut::Caption),
+            Character("d") => Some(Shortcut::Description),
+            _ => None,
+        };
+    }
     match key.as_ref() {
-        keyboard::Key::Character("1") => Some(Tab::Organize),
-        keyboard::Key::Character("2") => Some(Tab::Captions),
+        Named(N::Tab) if !m.command() && !m.control() => Some(if m.shift() {
+            Shortcut::FocusPrevious
+        } else {
+            Shortcut::FocusNext
+        }),
         _ => None,
     }
+}
+
+/// A field heading with its shortcut, e.g. "Caption  ⌘E".
+fn field_label<'a>(label: &'a str, key: &'static str) -> Element<'a, Message> {
+    row![
+        text(label).size(13),
+        text(format!("{CMD}{key}")).size(11).style(text::secondary),
+    ]
+    .spacing(6)
+    .align_y(iced::Center)
+    .into()
 }
 
 fn folder_label(key: &str) -> String {
@@ -1391,10 +1476,10 @@ mod tests {
         view.set_window_size(WindowSize::new(900.0, 700.0));
         assert_eq!(view.columns(), 3);
 
-        // As in the app: ⌘1/⌘2 go through `tab_shortcut`, other keys to `Key`.
+        // As in the app: shortcuts go through `shortcut`, other keys to `Key`.
         let press = |view: &mut ProjectView, key: Key, m: Modifiers| {
-            let _ = match tab_shortcut(&key, m) {
-                Some(tab) => view.update(Message::ShowTab(tab)),
+            let _ = match shortcut(&key, m) {
+                Some(s) => view.update(Message::Shortcut(s)),
                 None => view.update(Message::Key(key, m)),
             }
             .unwrap();
@@ -1452,23 +1537,57 @@ mod tests {
     }
 
     #[test]
-    fn tab_shortcuts_are_command_digits_only() {
+    fn shortcut_keys() {
+        use keyboard::key::Named;
         use keyboard::{Key, Modifiers};
-        let one = Key::Character("1".into());
-        assert_eq!(tab_shortcut(&one, Modifiers::COMMAND), Some(Tab::Organize));
+        let ch = |c: &str| Key::Character(c.into());
+        let cmd = Modifiers::COMMAND;
+        assert_eq!(shortcut(&ch("1"), cmd), Some(Shortcut::Tab(Tab::Organize)));
+        assert_eq!(shortcut(&ch("2"), cmd), Some(Shortcut::Tab(Tab::Captions)));
+        assert_eq!(shortcut(&ch("e"), cmd), Some(Shortcut::Caption));
+        assert_eq!(shortcut(&ch("d"), cmd), Some(Shortcut::Description));
+        let tab = Key::Named(Named::Tab);
         assert_eq!(
-            tab_shortcut(&Key::Character("2".into()), Modifiers::COMMAND),
-            Some(Tab::Captions)
-        );
-        // Plain "1" is typing; ⌘C must still reach text fields; AltGr types.
-        assert_eq!(tab_shortcut(&one, Modifiers::empty()), None);
-        assert_eq!(
-            tab_shortcut(&Key::Character("c".into()), Modifiers::COMMAND),
-            None
+            shortcut(&tab, Modifiers::empty()),
+            Some(Shortcut::FocusNext)
         );
         assert_eq!(
-            tab_shortcut(&one, Modifiers::COMMAND | Modifiers::ALT),
-            None
+            shortcut(&tab, Modifiers::SHIFT),
+            Some(Shortcut::FocusPrevious)
         );
+
+        // Plain letters are typing; ⌘C must still reach text fields; AltGr types.
+        assert_eq!(shortcut(&ch("e"), Modifiers::empty()), None);
+        assert_eq!(shortcut(&ch("c"), cmd), None);
+        assert_eq!(shortcut(&ch("1"), cmd | Modifiers::ALT), None);
+    }
+
+    #[test]
+    fn caption_and_description_shortcuts_jump_from_organize() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            std::fs::write(root.join(name), b"").unwrap();
+            project.add_item("", name, Item::default());
+        }
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+
+        // From Organize with b selected: straight to b's caption in Captions.
+        send(&mut view, Message::SelectItem("b.jpg".into()));
+        send(&mut view, Message::Shortcut(Shortcut::Caption));
+        assert_eq!(view.tab, Tab::Captions);
+        assert_eq!(view.item.as_deref(), Some("b.jpg"));
+
+        // A folder card selected: the folder's first picture instead.
+        send(&mut view, Message::ShowTab(Tab::Organize));
+        send(&mut view, Message::SelectItem("Day 1".into()));
+        send(&mut view, Message::Shortcut(Shortcut::Description));
+        assert_eq!(view.tab, Tab::Captions);
+        assert_eq!(view.item.as_deref(), Some("a.jpg"));
     }
 }
