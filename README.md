@@ -56,6 +56,7 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 | Keys | Organize | Captions |
 |---|---|---|
 | ⌘1 / ⌘2 / ⌘3 | Organize / Captions / Immich tab (also while typing) | same |
+| ⌘A | Select every card in the folder (on the Immich tab: Select all; in a text field: all its text) | Select every picture in the list |
 | ⌘E / ⌘D | Write the selected picture's caption / description (switches to Captions) | Jump to the caption / description |
 | Tab / Shift+Tab | Next / previous text field | same |
 | Arrows | Move the selection (↑/↓ by a row) | Previous / next picture |

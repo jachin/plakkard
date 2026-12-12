@@ -674,6 +674,33 @@ impl ProjectView {
         self.anchor = Some(key);
     }
 
+    /// ⌘A: every card in the folder (Organize), every picture in the list
+    /// (Captions), or the Immich tab's "Select all".
+    fn select_all(&mut self) -> Task<Message> {
+        let all: Vec<String> = match self.tab {
+            Tab::Immich => {
+                return Task::done(Message::Picker(super::picker::Message::SelectAll));
+            }
+            Tab::Organize => self
+                .project
+                .children(&self.folder)
+                .iter()
+                .map(|c| join_key(&self.folder, c))
+                .collect(),
+            Tab::Captions => self.items_in_folder(),
+        };
+        // Keep the current card if there is one, so the view doesn't jump.
+        let current = self
+            .item
+            .clone()
+            .filter(|k| all.contains(k))
+            .or_else(|| all.first().cloned());
+        self.anchor = all.first().cloned();
+        self.selection = all;
+        self.set_current(current);
+        Task::none()
+    }
+
     fn is_selected(&self, key: &str) -> bool {
         self.selection.iter().any(|k| k == key)
     }
@@ -759,6 +786,18 @@ impl ProjectView {
     ) -> Result<Task<Message>, String> {
         use keyboard::Key::Named;
         use keyboard::key::Named as N;
+        // ⌘A: select all. Only reaches us when no text field is being typed
+        // in (those take ⌘A to select their text).
+        if let keyboard::Key::Character(c) = key.as_ref()
+            && c.eq_ignore_ascii_case("a")
+            && m.command()
+            && !m.shift()
+            && !m.alt()
+            && self.chooser.is_none()
+            && self.remove_dialog.is_none()
+        {
+            return Ok(self.select_all());
+        }
         let Named(named) = key.as_ref() else {
             return Ok(Task::none());
         };
@@ -2631,5 +2670,66 @@ mod tests {
         // Back on Organize the selection is as it was.
         send(&mut view, Message::Shortcut(Shortcut::Tab(Tab::Organize)));
         assert_eq!(view.selected_pictures(), ["a.jpg"]);
+    }
+
+    #[test]
+    fn command_a_selects_everything_in_the_folder() {
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            std::fs::write(root.join(name), b"").unwrap();
+            project.add_item("", name, Item::default());
+        }
+        project.create_folder("", "Day 1").unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        let cmd_a = |view: &mut ProjectView| {
+            send(
+                view,
+                Message::Key(Key::Character("a".into()), Modifiers::COMMAND),
+            );
+            // ⌘ let go again, as the app hears it.
+            send(view, Message::Modifiers(Modifiers::empty()));
+        };
+        send(&mut view, Message::SelectItem("b.jpg".into()));
+        send(&mut view, Message::PointerReleased);
+
+        // Organize: every card, folders too; b stays current.
+        cmd_a(&mut view);
+        assert_eq!(view.selected_cards(), ["a.jpg", "b.jpg", "c.jpg", "Day 1"]);
+        assert_eq!(view.item.as_deref(), Some("b.jpg"));
+        // Plain "a" (no ⌘) does nothing.
+        send(&mut view, Message::SelectItem("c.jpg".into()));
+        send(&mut view, Message::PointerReleased);
+        send(
+            &mut view,
+            Message::Key(Key::Character("a".into()), Modifiers::empty()),
+        );
+        assert_eq!(view.selected_cards(), ["c.jpg"]);
+
+        // Captions: the pictures in the list.
+        send(&mut view, Message::Shortcut(Shortcut::Tab(Tab::Captions)));
+        cmd_a(&mut view);
+        assert_eq!(view.selected_pictures(), ["a.jpg", "b.jpg", "c.jpg"]);
+
+        // Not while the folder chooser is open.
+        send(&mut view, Message::Shortcut(Shortcut::Tab(Tab::Organize)));
+        send(&mut view, Message::SelectItem("a.jpg".into()));
+        send(&mut view, Message::PointerReleased);
+        send(&mut view, Message::Shortcut(Shortcut::MoveToFolder));
+        assert!(view.chooser.is_some());
+        cmd_a(&mut view);
+        assert_eq!(view.selected_cards(), ["a.jpg"]);
+        send(&mut view, Message::ChooserCancel);
+
+        // The Immich tab passes it on to its picker; ours is left alone.
+        send(&mut view, Message::Shortcut(Shortcut::Tab(Tab::Immich)));
+        cmd_a(&mut view);
+        assert_eq!(view.selected_cards(), ["a.jpg"]);
     }
 }

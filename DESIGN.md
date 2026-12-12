@@ -322,7 +322,11 @@ exiv2 to confirm compatibility with the blog script.
 - Keyboard (⌘ is Ctrl on Windows/Linux):
   - ⌘1 / ⌘2 / ⌘3: Organize / Captions / Immich — even while typing.
     On the Immich tab the gallery's selection isn't shown, so ⌫, ⌥←/→
-    and ⇧⌘M do nothing there. A wrapper widget
+    and ⇧⌘M do nothing there.
+  - ⌘A selects all: the folder's cards (Organize), the list (Captions), or
+    the picker's "Select all" (Immich). It isn't a menu item: on macOS the
+    menu would take ⌘A before text fields, which use it to select their
+    text. The app only hears keys no widget used, so a focused field keeps it. A wrapper widget
     (`app/shortcuts.rs`) takes these before text fields, which would
     otherwise insert the "1".
   - ⌘E / ⌘D: cursor to the end of the selected picture's caption /
