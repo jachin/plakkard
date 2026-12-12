@@ -1,0 +1,40 @@
+# Builds, checks and bundles Plakkard on Windows: the same steps as
+# scripts\dev.ps1 check and bundle. The zip is kept as a build artifact.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the commit in the version needs git history
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: ffmpeg (for the video tests)
+        run: |
+          choco install ffmpeg-full --no-progress -y
+          ffmpeg -version | Select-Object -First 1
+
+      - name: Check (fmt, clippy, tests)
+        run: .\scripts\dev.ps1 check
+
+      - name: Bundle
+        run: .\scripts\dev.ps1 bundle
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plakkard-windows-x64
+          path: target/bundle/*.zip

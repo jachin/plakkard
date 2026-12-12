@@ -44,6 +44,14 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 muda = "0.22.2"
 
+# Hiding the project's ".removed" folder in File Explorer.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+# The icon and version in plakkard.exe (see build.rs).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
 # Decoding photos for thumbnails is very slow unoptimized; optimize dependencies
 # (not our own code) even in debug builds.
 [profile.dev.package."*"]

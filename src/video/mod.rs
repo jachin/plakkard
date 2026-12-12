@@ -13,12 +13,25 @@ use std::path::Path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum VideoError {
-    #[error(
-        "{0} wasn't found. Install ffmpeg (with ffprobe), or run the app from the project's \
-         devbox environment."
+    #[cfg_attr(
+        windows,
+        error(
+            "{0} wasn't found. Install ffmpeg (with ffprobe, e.g. `winget install Gyan.FFmpeg`), \
+             or put ffmpeg.exe and ffprobe.exe next to plakkard.exe."
+        )
+    )]
+    #[cfg_attr(
+        not(windows),
+        error(
+            "{0} wasn't found. Install ffmpeg (with ffprobe), or run the app from the project's \
+             devbox environment."
+        )
     )]
     ToolMissing(&'static str),
     /// macOS can't read this video, and ffmpeg isn't installed to try.
+    /// (Windows will use it too, for its built-in conversion; see
+    /// docs/windows-video.md.)
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[error(
         "macOS can't read this video ({0}). Installing ffmpeg (`brew install ffmpeg`) lets \
          Plakkard convert it."
@@ -31,6 +44,7 @@ pub enum VideoError {
     #[error("ffmpeg failed: {0}")]
     Ffmpeg(String),
     /// AVFoundation's export failed.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     #[error("converting the video failed: {0}")]
     Export(String),
     #[error("{0}")]

@@ -1535,7 +1535,7 @@ impl ProjectView {
                 .on_input(Message::ChooserFilter),
             list,
             row![
-                text("↑/↓ choose · Return moves · Esc cancels")
+                text(format!("↑/↓ choose · {RETURN} moves · Esc cancels"))
                     .size(12)
                     .style(text::secondary),
                 space::horizontal(),
@@ -1722,7 +1722,7 @@ impl ProjectView {
             text(counts).size(12).style(text::secondary),
             space::horizontal(),
             text(format!(
-                "Arrows select (Shift: more) · {ALT}←/→ moves · ⇧{CMD}M or drag to a folder \
+                "Arrows select (Shift: more) · {ALT}←/→ moves · {SHIFT_CMD}M or drag to a folder \
                  · {DELETE} removes"
             ))
             .size(12)
@@ -2109,7 +2109,7 @@ impl ProjectView {
                 .on_action(Message::DescriptionEdited)
                 .height(Length::Fill),
             text(format!(
-                "↑/↓: previous/next picture, also while typing a caption · Return: next · \
+                "↑/↓: previous/next picture, also while typing a caption · {RETURN}: next · \
                  Tab: next field · Esc leaves a text field · {ALT}←/→ moves the picture · \
                  {DELETE} removes it"
             ))
@@ -2253,6 +2253,18 @@ const DELETE: &str = if cfg!(target_os = "macos") {
     "⌫"
 } else {
     "Delete"
+};
+/// Shift with the command key: "⇧⌘" on a Mac, "Ctrl+Shift+" elsewhere.
+const SHIFT_CMD: &str = if cfg!(target_os = "macos") {
+    "⇧⌘"
+} else {
+    "Ctrl+Shift+"
+};
+/// The Return key, which Windows and Linux keyboards call Enter.
+const RETURN: &str = if cfg!(target_os = "macos") {
+    "Return"
+} else {
+    "Enter"
 };
 
 fn remove_dialog(dialog: &RemoveDialog) -> Element<'_, Message> {

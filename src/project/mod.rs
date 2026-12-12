@@ -249,6 +249,7 @@ impl Project {
                 if let Some(dir) = to.parent() {
                     fs::create_dir_all(dir)?;
                 }
+                hide(&self.root.join(REMOVED_DIR));
                 fs::rename(&from, &to)?;
             }
             self.gallery.items.remove(key);
@@ -546,12 +547,36 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// own cache), which network drives (SMB, NFS) refuse with "Operation not
 /// supported". There a plain `fsync` is the best there is, so it falls back
 /// to that.
+///
+/// `file` must be open for writing: Windows refuses to flush a read-only
+/// handle ("Access is denied").
 pub fn sync(file: &fs::File) -> io::Result<()> {
     match file.sync_all() {
         Err(e) if is_unsupported(&e) => plain_fsync(file).or(Err(e)),
         other => other,
     }
 }
+
+/// Hides a folder whose name starts with "." in File Explorer, as macOS
+/// and Linux hide it by its name. Best effort: a visible folder does no harm.
+#[cfg(windows)]
+fn hide(path: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW};
+
+    let Ok(meta) = fs::metadata(path) else { return };
+    let attributes = meta.file_attributes();
+    if attributes & FILE_ATTRIBUTE_HIDDEN != 0 {
+        return;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: `wide` is a NUL-terminated path that outlives the call.
+    unsafe { SetFileAttributesW(wide.as_ptr(), attributes | FILE_ATTRIBUTE_HIDDEN) };
+}
+
+#[cfg(not(windows))]
+fn hide(_: &Path) {}
 
 /// "Operation not supported", which Rust doesn't count as `Unsupported`.
 fn is_unsupported(e: &io::Error) -> bool {
@@ -753,6 +778,13 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(removed.join("a.jpg")).unwrap(), "older");
         assert!(removed.join("Day 1").join("c.jpg").exists());
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+            let attributes = fs::metadata(&removed).unwrap().file_attributes();
+            assert_ne!(attributes & FILE_ATTRIBUTE_HIDDEN, 0, "hidden in Explorer");
+        }
 
         // Reopening doesn't bring them back.
         project.save().unwrap();
@@ -888,7 +920,9 @@ mod tests {
         let path = dir.path().join("a.json");
         write_atomic(&path, b"{}").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"{}");
-        sync(&fs::File::open(&path).unwrap()).unwrap();
+        // Opened for writing: Windows only flushes through a handle that may write.
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        sync(&file).unwrap();
     }
 
     /// Creating a project on a network drive, where macOS refuses a full

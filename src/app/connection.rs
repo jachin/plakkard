@@ -138,7 +138,11 @@ impl ConnectionView {
 
     pub fn view(&self) -> Element<'_, Message> {
         let key_placeholder = if self.has_stored_key {
-            "Stored in keychain (leave blank to keep)"
+            if cfg!(windows) {
+                "Stored in Credential Manager (leave blank to keep)"
+            } else {
+                "Stored in keychain (leave blank to keep)"
+            }
         } else {
             "API key"
         };
@@ -169,8 +173,9 @@ impl ConnectionView {
             text(format!(
                 "Create a key in Immich under Account Settings → API Keys. It needs these \
                  permissions: {}. Each person uses their own key; it's kept in this computer's \
-                 keychain, never in the gallery.",
-                immich::REQUIRED_PERMISSIONS.join(", ")
+                 {}, never in the gallery.",
+                immich::REQUIRED_PERMISSIONS.join(", "),
+                crate::settings::KEY_STORE,
             ))
             .size(12),
             row![button("Test and save").on_press_maybe(can_test.then_some(Message::Test))],

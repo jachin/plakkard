@@ -17,6 +17,7 @@ pub struct Frame {
 
 /// Frames are made at most this big on their longest side: the preview is
 /// never larger, and a 4K frame per draw would be a lot of copying.
+#[cfg(target_os = "macos")]
 const MAX_SIDE: f64 = 1920.0;
 
 #[cfg(target_os = "macos")]
@@ -261,9 +262,6 @@ mod other {
         }
         pub fn duration(&self) -> Option<f64> {
             None
-        }
-        pub fn at_end(&self) -> bool {
-            false
         }
         pub fn seek(&self, _: f64) {}
         pub fn frame(&self) -> Option<Frame> {

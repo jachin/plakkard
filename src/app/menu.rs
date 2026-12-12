@@ -167,9 +167,11 @@ mod native {
         let sep = PredefinedMenuItem::separator;
         let menu = Menu::new();
 
-        let settings = item(i, Command::Settings, "Settings…", Some((cmd, Code::Comma)));
+        // "&" marks the Alt-key letter on Windows (Alt+F opens File, then N
+        // is New Project…); macOS leaves it out.
+        let settings = item(i, Command::Settings, "&Settings…", Some((cmd, Code::Comma)));
         // Our own pane (with the open-source licenses), not the system's.
-        let about = item(i, Command::About, "About Plakkard", None);
+        let about = item(i, Command::About, "&About Plakkard", None);
 
         #[cfg(target_os = "macos")]
         {
@@ -194,48 +196,50 @@ mod native {
         }
 
         let file = Submenu::with_items(
-            "File",
+            "&File",
             true,
             &[
                 &item(
                     i,
                     Command::NewProject,
-                    "New Project…",
+                    "&New Project…",
                     Some((cmd, Code::KeyN)),
                 ),
                 &item(
                     i,
                     Command::OpenProject,
-                    "Open Project…",
+                    "&Open Project…",
                     Some((cmd, Code::KeyO)),
                 ),
                 &sep(),
                 &item(
                     i,
                     Command::CloseProject,
-                    "Close Project",
+                    "&Close Project",
                     Some((cmd, Code::KeyW)),
                 ),
                 &sep(),
-                &item(i, Command::ImmichConnection, "Immich Connection…", None),
+                &item(i, Command::ImmichConnection, "&Immich Connection…", None),
             ],
         )?;
+        // Alt+F4 is the system's: it closes the window, which quits the same
+        // way (saving first). The menu only shows it.
         #[cfg(target_os = "windows")]
         file.append_items(&[
             &sep(),
             &settings,
             &sep(),
-            &item(i, Command::Quit, "Exit", None),
+            &item(i, Command::Quit, "E&xit", Some((Modifiers::ALT, Code::F4))),
         ])?;
         menu.append(&file)?;
 
         menu.append(&Submenu::with_items(
-            "View",
+            "&View",
             true,
             &[
-                &item(i, Command::Organize, "Organize", Some((cmd, Code::Digit1))),
-                &item(i, Command::Captions, "Captions", Some((cmd, Code::Digit2))),
-                &item(i, Command::Immich, "Immich", Some((cmd, Code::Digit3))),
+                &item(i, Command::Organize, "&Organize", Some((cmd, Code::Digit1))),
+                &item(i, Command::Captions, "&Captions", Some((cmd, Code::Digit2))),
+                &item(i, Command::Immich, "&Immich", Some((cmd, Code::Digit3))),
             ],
         )?)?;
 
@@ -243,38 +247,38 @@ mod native {
         // a menu shortcut would take them from the text fields.
         let shift_cmd = cmd | Modifiers::SHIFT;
         menu.append(&Submenu::with_items(
-            "Pictures",
+            "&Pictures",
             true,
             &[
                 &item(
                     i,
                     Command::EditCaption,
-                    "Edit Caption",
+                    "Edit &Caption",
                     Some((cmd, Code::KeyE)),
                 ),
                 &item(
                     i,
                     Command::EditDescription,
-                    "Edit Description",
+                    "Edit &Description",
                     Some((cmd, Code::KeyD)),
                 ),
                 &sep(),
-                &item(i, Command::MoveEarlier, "Move Earlier", None),
-                &item(i, Command::MoveLater, "Move Later", None),
+                &item(i, Command::MoveEarlier, "Move &Earlier", None),
+                &item(i, Command::MoveLater, "Move &Later", None),
                 &item(
                     i,
                     Command::MoveToFolder,
-                    "Move to Folder…",
+                    "&Move to Folder…",
                     Some((shift_cmd, Code::KeyM)),
                 ),
                 &item(
                     i,
                     Command::SortByDate,
-                    "Sort by Date Taken",
+                    "&Sort by Date Taken",
                     Some((shift_cmd, Code::KeyD)),
                 ),
                 &sep(),
-                &item(i, Command::Remove, "Remove…", None),
+                &item(i, Command::Remove, "&Remove…", None),
             ],
         )?)?;
 
@@ -294,7 +298,7 @@ mod native {
             menu.append(&window)?;
         }
         #[cfg(target_os = "windows")]
-        menu.append(&Submenu::with_items("Help", true, &[&about])?)?;
+        menu.append(&Submenu::with_items("&Help", true, &[&about])?)?;
 
         Ok((menu, items))
     }
@@ -330,7 +334,7 @@ mod native {
 
     #[cfg(target_os = "windows")]
     pub fn install<T: Send + 'static>(attach: fn(isize) -> T) -> Task<T> {
-        use iced::window::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use iced::window::raw_window_handle::RawWindowHandle;
         iced::window::oldest()
             .and_then(|id| {
                 iced::window::run(id, |window| match window.window_handle() {
