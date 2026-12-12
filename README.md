@@ -184,6 +184,7 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Sort a folder by date taken (⇧⌘D)
 - [ ] Export: ZIP with Exif (photos) and XMP sidecars (videos), round-trip verification
 - [x] Organize tab (thumbnail grid with captions) and Captions tab (large picture, previous/next)
+- [x] Remove pictures and videos (⌫ or Pictures → Remove…; the files go to a hidden folder in the project, not the trash)
 - [x] Play videos in the Captions tab (macOS: AVPlayer, with sound; elsewhere: the system's player)
 - [ ] Drag-and-drop reordering
 - [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)
@@ -192,4 +193,3 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Windows: import progress on the taskbar button
 - [x] Windows: installer (Inno Setup): per user, Start menu, updates and uninstalls cleanly
 - [ ] Per-file progress for long video conversions
-- [ ] Remove an item from the gallery
