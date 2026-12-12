@@ -12,6 +12,9 @@ use crate::immich::{Album, Asset, AssetPage, AssetQuery, AssetType, Client};
 
 const TILE: f32 = 132.0;
 
+/// The most assets that can be selected at once.
+pub const MAX_SELECTION: usize = 1000;
+
 #[derive(Debug, Clone)]
 pub enum Message {
     AlbumsLoaded(Result<Vec<Album>, String>),
@@ -26,7 +29,8 @@ pub enum Message {
     LoadMore,
     Thumbnail(String, Result<Vec<u8>, String>),
     Toggle(String),
-    SelectAllShown,
+    /// Select everything in the album or search, loading the rest of it.
+    SelectAll,
     ClearSelection,
     AddSelected,
     Cancel,
@@ -53,6 +57,10 @@ pub struct PickerView {
     selected: HashSet<String>,
     /// Asset IDs already somewhere in this gallery.
     in_gallery: HashSet<String>,
+    /// "Select all" is loading the rest of the source, page by page.
+    selecting_all: bool,
+    /// Why the last selection didn't happen (too many).
+    selection_error: Option<String>,
 }
 
 impl PickerView {
@@ -74,6 +82,8 @@ impl PickerView {
             thumbnails: HashMap::new(),
             selected: HashSet::new(),
             in_gallery,
+            selecting_all: false,
+            selection_error: None,
         };
         let client = view.client.clone();
         let albums = Task::perform(async move { client.albums().await }, |r| {
@@ -112,6 +122,8 @@ impl PickerView {
                 Task::none()
             }
             Message::SelectSource(q) => {
+                self.selecting_all = false;
+                self.selection_error = None;
                 if q != AssetQuery::Recent {
                     self.search.clear();
                 }
@@ -122,6 +134,8 @@ impl PickerView {
                 Task::none()
             }
             Message::SearchSubmit => {
+                self.selecting_all = false;
+                self.selection_error = None;
                 let q = self.search.trim();
                 if q.is_empty() {
                     self.load(AssetQuery::Recent, 1)
@@ -143,6 +157,9 @@ impl PickerView {
                     return (Task::none(), Event::None);
                 }
                 self.loading = false;
+                if result.is_err() {
+                    self.selecting_all = false;
+                }
                 match result {
                     Ok(p) => {
                         if page == 1 {
@@ -166,7 +183,7 @@ impl PickerView {
                             })
                             .collect::<Vec<_>>();
                         self.assets.extend(p.items);
-                        Task::batch(fetch)
+                        Task::batch([Task::batch(fetch), self.continue_select_all()])
                     }
                     Err(e) => {
                         self.load_error = Some(e);
@@ -180,18 +197,20 @@ impl PickerView {
             }
             Message::Thumbnail(_, Err(_)) => Task::none(),
             Message::Toggle(id) => {
+                self.selection_error = None;
                 if !self.selected.remove(&id) {
-                    self.selected.insert(id);
+                    if self.selected.len() >= MAX_SELECTION {
+                        self.selection_error = Some(too_many(self.selected.len() + 1));
+                    } else {
+                        self.selected.insert(id);
+                    }
                 }
                 Task::none()
             }
-            Message::SelectAllShown => {
-                self.selected
-                    .extend(self.assets.iter().map(|a| a.id.clone()));
-                Task::none()
-            }
+            Message::SelectAll => self.start_select_all(),
             Message::ClearSelection => {
                 self.selected.clear();
+                self.selection_error = None;
                 Task::none()
             }
             Message::AddSelected => {
@@ -206,6 +225,63 @@ impl PickerView {
             Message::Cancel => return (Task::none(), Event::Cancel),
         };
         (task, Event::None)
+    }
+
+    /// "Select all": everything in the source that isn't in the gallery
+    /// yet, on top of what's selected. Loads the remaining pages first;
+    /// gives up, selecting nothing, as soon as it would be too many.
+    fn start_select_all(&mut self) -> Task<Message> {
+        self.selection_error = None;
+        // An album's size is known up front: no need to load it to say no.
+        if let AssetQuery::Album(id) = &self.source
+            && let Some(Ok(albums)) = &self.albums
+            && let Some(album) = albums.iter().find(|a| a.id == *id)
+            && album.asset_count as usize > MAX_SELECTION + self.in_gallery.len()
+        {
+            self.selection_error = Some(too_many(album.asset_count as usize));
+            return Task::none();
+        }
+        self.selecting_all = true;
+        self.continue_select_all()
+    }
+
+    /// Next step of "Select all", after a page has loaded.
+    fn continue_select_all(&mut self) -> Task<Message> {
+        if !self.selecting_all {
+            return Task::none();
+        }
+        let total = self.would_select();
+        if total > MAX_SELECTION {
+            self.selecting_all = false;
+            self.selection_error = Some(too_many_at_least(total, self.next_page.is_some()));
+            return Task::none();
+        }
+        match self.next_page {
+            Some(page) if !self.loading => self.load(self.source.clone(), page),
+            Some(_) => Task::none(), // a page is on its way
+            None => {
+                self.selecting_all = false;
+                let new: Vec<String> = self.selectable().map(|a| a.id.clone()).collect();
+                self.selected.extend(new);
+                Task::none()
+            }
+        }
+    }
+
+    /// Loaded assets "Select all" takes: those not in the gallery already.
+    fn selectable(&self) -> impl Iterator<Item = &Asset> {
+        self.assets
+            .iter()
+            .filter(|a| !self.in_gallery.contains(&a.id))
+    }
+
+    /// How many would be selected after selecting all that's loaded.
+    fn would_select(&self) -> usize {
+        let extra = self
+            .selectable()
+            .filter(|a| !self.selected.contains(&a.id))
+            .count();
+        self.selected.len() + extra
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -226,19 +302,31 @@ impl PickerView {
         .spacing(10)
         .align_y(iced::Center);
 
+        let status: Element<'_, Message> = match &self.selection_error {
+            _ if self.selecting_all => text(format!("Selecting… {} loaded", self.assets.len()))
+                .size(13)
+                .into(),
+            Some(e) => container(text(e).size(13))
+                .padding([4, 8])
+                .style(container::danger)
+                .into(),
+            None => space::horizontal().width(0).into(),
+        };
+        let can_select_all = !self.selecting_all && !self.assets.is_empty();
         let footer = row![
-            button("Select all shown")
+            button("Select all")
                 .style(button::secondary)
-                .on_press(Message::SelectAllShown),
+                .on_press_maybe(can_select_all.then_some(Message::SelectAll)),
             button("Clear")
                 .style(button::secondary)
                 .on_press_maybe((n > 0).then_some(Message::ClearSelection)),
+            status,
             space::horizontal(),
             button("Cancel")
                 .style(button::secondary)
                 .on_press(Message::Cancel),
             button(text(format!("Add {n} to {folder}")))
-                .on_press_maybe((n > 0).then_some(Message::AddSelected)),
+                .on_press_maybe((n > 0 && !self.selecting_all).then_some(Message::AddSelected)),
         ]
         .spacing(8)
         .align_y(iced::Center);
@@ -364,5 +452,117 @@ impl PickerView {
         .padding(4)
         .on_press(Message::Toggle(asset.id.clone()))
         .into()
+    }
+}
+
+fn too_many(n: usize) -> String {
+    format!(
+        "That would be {n} selected; you can add at most {MAX_SELECTION} at once. \
+         Nothing more was selected."
+    )
+}
+
+fn too_many_at_least(n: usize, more: bool) -> String {
+    if more {
+        format!(
+            "There are more than {MAX_SELECTION} here; you can add at most {MAX_SELECTION} \
+             at once. Nothing more was selected."
+        )
+    } else {
+        too_many(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asset(i: usize) -> Asset {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("a{i}"),
+            "type": "IMAGE",
+            "originalFileName": format!("IMG_{i:04}.jpg"),
+            "checksum": "x",
+        }))
+        .unwrap()
+    }
+
+    fn picker(in_gallery: &[usize]) -> PickerView {
+        let client = Client::new("http://127.0.0.1:9", "test-key").unwrap();
+        let in_gallery = in_gallery.iter().map(|i| format!("a{i}")).collect();
+        PickerView::new(client, String::new(), in_gallery).0
+    }
+
+    /// The answer to a page request (the request itself never runs in tests).
+    fn page(view: &mut PickerView, page: u32, ids: std::ops::Range<usize>, more: bool) {
+        let query = view.source.clone();
+        let result = Ok(AssetPage {
+            items: ids.map(asset).collect(),
+            next_page: more.then_some(page + 1),
+        });
+        let _ = view.update(Message::PageLoaded {
+            query,
+            page,
+            result,
+        });
+    }
+
+    #[test]
+    fn select_all_loads_the_rest_and_skips_whats_in_the_gallery() {
+        let mut view = picker(&[1]);
+        page(&mut view, 1, 0..60, true);
+        let _ = view.update(Message::SelectAll);
+        assert!(view.selecting_all && view.loading, "asks for page 2");
+        assert!(view.selected.is_empty());
+        page(&mut view, 2, 60..100, false);
+        assert!(!view.selecting_all);
+        assert_eq!(
+            view.selected.len(),
+            99,
+            "all but a1, already in the gallery"
+        );
+        assert!(view.selection_error.is_none());
+    }
+
+    #[test]
+    fn more_than_the_limit_selects_nothing() {
+        let mut view = picker(&[]);
+        let _ = view.update(Message::Toggle("a0".into()));
+        page(&mut view, 1, 0..600, true);
+        let _ = view.update(Message::SelectAll);
+        page(&mut view, 2, 600..1200, true);
+        assert!(!view.selecting_all, "stops once it's too many");
+        assert_eq!(
+            view.selected.len(),
+            1,
+            "the earlier selection is kept, nothing added"
+        );
+        assert!(view.selection_error.as_ref().unwrap().contains("1000"));
+
+        // Exactly the limit is fine.
+        let mut view = picker(&[]);
+        page(&mut view, 1, 0..MAX_SELECTION, false);
+        let _ = view.update(Message::SelectAll);
+        assert_eq!(view.selected.len(), MAX_SELECTION);
+        // One more by hand isn't.
+        let _ = view.update(Message::Toggle("extra".into()));
+        assert_eq!(view.selected.len(), MAX_SELECTION);
+        assert!(view.selection_error.is_some());
+    }
+
+    #[test]
+    fn a_big_album_is_refused_without_loading_it() {
+        let mut view = picker(&[]);
+        let albums = serde_json::from_value(serde_json::json!([
+            {"id": "big", "albumName": "Everything", "assetCount": 5000}
+        ]))
+        .unwrap();
+        let _ = view.update(Message::AlbumsLoaded(Ok(albums)));
+        let _ = view.update(Message::SelectSource(AssetQuery::Album("big".into())));
+        page(&mut view, 1, 0..60, true);
+        let _ = view.update(Message::SelectAll);
+        assert!(!view.selecting_all && !view.loading);
+        assert!(view.selected.is_empty());
+        assert!(view.selection_error.as_ref().unwrap().contains("5000"));
     }
 }

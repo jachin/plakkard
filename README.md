@@ -64,7 +64,8 @@ connection.
 - [x] Reopen the last project at startup
 - [x] UI: folder tree, ordered contents with move up/down, caption/description editor
 - [x] Immich connection (server URL + API key in keychain, tested before saving)
-- [x] Asset picker: recent, albums, smart search, thumbnails, multi-select
+- [x] Asset picker: recent, albums, smart search, thumbnails, multi-select,
+  Select all (whole album or search, at most 1000 at once)
 - [x] Photo import: JPEG originals as-is, others via Immich full-size JPEG (format and size checked)
 - [x] Video import: remux H.264/AAC, otherwise x264 transcode with HDR → SDR tone mapping; date and location kept
 - [ ] Carry capture date / GPS / camera into converted JPEGs

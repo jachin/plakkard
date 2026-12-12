@@ -146,8 +146,15 @@ scans the project and:
 - Each user stores their own Immich server URL and API key (key in keychain).
 - An Immich picker (search, albums, timeline) adds selected assets to the
   current folder. Thumbnails come from Immich's thumbnail endpoint.
+- "Select all" takes everything in the album or search, not just what's
+  loaded: it loads the remaining pages (60 at a time) first. Assets already
+  in the gallery are left out. At most 1000 can be selected at once (picker
+  `MAX_SELECTION`); going over shows an error and selects nothing more. An
+  album's size is known up front, so a too-big album is refused without
+  loading it; Recent and smart search load until they pass the limit.
 - Each asset is downloaded, converted (below), and written into the folder.
-  Import runs as a background job with per-item progress and errors.
+  Import runs as a background job with per-item progress and errors, three
+  at a time; more than two show a progress bar in the header.
 - Live Photos: only the still asset is downloaded; `livePhotoVideoId` is ignored.
 - Collaborators need Immich access only to *add* assets. Viewing, editing text,
   reordering and exporting work from the project alone.

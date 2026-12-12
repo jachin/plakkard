@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use futures_util::StreamExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{
-    button, center, checkbox, column, container, image, mouse_area, opaque, pick_list, row, rule,
-    scrollable, space, stack, text, text_editor, text_input,
+    button, center, checkbox, column, container, image, mouse_area, opaque, pick_list,
+    progress_bar, row, rule, scrollable, space, stack, text, text_editor, text_input,
 };
 use iced::{ContentFit, Element, Length, Point, Size as WindowSize, Task, keyboard, mouse};
 
@@ -1275,6 +1275,20 @@ impl ProjectView {
 
     fn header(&self, connected: bool) -> Element<'_, Message> {
         let status: Element<'_, Message> = match (&self.lock, &self.importing) {
+            // A bar for more than a couple; a few go by quickly.
+            (_, Some(p)) if p.total > 2 => row![
+                text(format!(
+                    "Adding {} of {}…",
+                    (p.done + 1).min(p.total),
+                    p.total
+                )),
+                progress_bar(0.0..=p.total as f32, p.done as f32)
+                    .length(180)
+                    .girth(8),
+            ]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into(),
             (_, Some(p)) => text(format!("Adding {} of {}…", p.done + 1, p.total)).into(),
             (LockState::Held(_), None) => text("Editing").into(),
             (LockState::ReadOnly(info), None) => {
