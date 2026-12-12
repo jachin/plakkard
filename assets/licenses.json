@@ -3161,7 +3161,7 @@
 ]
 },
 {
-"name": "objc2-cloud-kit",
+"name": "objc2-av-foundation",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3173,19 +3173,7 @@
 ]
 },
 {
-"name": "objc2-core-data",
-"version": "0.2.2",
-"license": "MIT",
-"repository": "https://github.com/madsmtm/objc2",
-"files": [
-{
-"name": "MIT (standard text; the package has no license file)",
-"text": 169
-}
-]
-},
-{
-"name": "objc2-core-data",
+"name": "objc2-cloud-kit",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3197,7 +3185,7 @@
 ]
 },
 {
-"name": "objc2-core-foundation",
+"name": "objc2-core-audio",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3209,7 +3197,7 @@
 ]
 },
 {
-"name": "objc2-core-graphics",
+"name": "objc2-core-audio-types",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3221,7 +3209,7 @@
 ]
 },
 {
-"name": "objc2-core-image",
+"name": "objc2-core-data",
 "version": "0.2.2",
 "license": "MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3233,7 +3221,7 @@
 ]
 },
 {
-"name": "objc2-core-image",
+"name": "objc2-core-data",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3245,7 +3233,7 @@
 ]
 },
 {
-"name": "objc2-core-text",
+"name": "objc2-core-foundation",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3257,7 +3245,7 @@
 ]
 },
 {
-"name": "objc2-core-video",
+"name": "objc2-core-graphics",
 "version": "0.3.2",
 "license": "Zlib OR Apache-2.0 OR MIT",
 "repository": "https://github.com/madsmtm/objc2",
@@ -3265,6 +3253,66 @@
 {
 "name": "MIT (standard text; the package has no license file)",
 "text": 174
+}
+]
+},
+{
+"name": "objc2-core-image",
+"version": "0.2.2",
+"license": "MIT",
+"repository": "https://github.com/madsmtm/objc2",
+"files": [
+{
+"name": "MIT (standard text; the package has no license file)",
+"text": 175
+}
+]
+},
+{
+"name": "objc2-core-image",
+"version": "0.3.2",
+"license": "Zlib OR Apache-2.0 OR MIT",
+"repository": "https://github.com/madsmtm/objc2",
+"files": [
+{
+"name": "MIT (standard text; the package has no license file)",
+"text": 175
+}
+]
+},
+{
+"name": "objc2-core-media",
+"version": "0.3.2",
+"license": "Zlib OR Apache-2.0 OR MIT",
+"repository": "https://github.com/madsmtm/objc2",
+"files": [
+{
+"name": "MIT (standard text; the package has no license file)",
+"text": 176
+}
+]
+},
+{
+"name": "objc2-core-text",
+"version": "0.3.2",
+"license": "Zlib OR Apache-2.0 OR MIT",
+"repository": "https://github.com/madsmtm/objc2",
+"files": [
+{
+"name": "MIT (standard text; the package has no license file)",
+"text": 177
+}
+]
+},
+{
+"name": "objc2-core-video",
+"version": "0.3.2",
+"license": "Zlib OR Apache-2.0 OR MIT",
+"repository": "https://github.com/madsmtm/objc2",
+"files": [
+{
+"name": "MIT (standard text; the package has no license file)",
+"text": 178
 }
 ]
 },
@@ -3288,7 +3336,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 175
+"text": 179
 }
 ]
 },
@@ -3300,7 +3348,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 175
+"text": 179
 }
 ]
 },
@@ -3312,7 +3360,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 176
+"text": 180
 }
 ]
 },
@@ -3324,7 +3372,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 177
+"text": 181
 }
 ]
 },
@@ -3336,7 +3384,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 178
+"text": 182
 }
 ]
 },
@@ -3348,7 +3396,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 179
+"text": 183
 }
 ]
 },
@@ -3360,7 +3408,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 179
+"text": 183
 }
 ]
 },
@@ -3372,7 +3420,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 180
+"text": 184
 }
 ]
 },
@@ -3384,7 +3432,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 181
+"text": 185
 }
 ]
 },
@@ -3412,7 +3460,7 @@
 "files": [
 {
 "name": "LICENSE.txt",
-"text": 182
+"text": 186
 }
 ]
 },
@@ -3552,7 +3600,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 183
+"text": 187
 }
 ]
 },
@@ -3580,7 +3628,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 184
+"text": 188
 }
 ]
 },
@@ -3608,7 +3656,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 185
+"text": 189
 }
 ]
 },
@@ -3620,7 +3668,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 185
+"text": 189
 }
 ]
 },
@@ -3652,7 +3700,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 186
+"text": 190
 }
 ]
 },
@@ -3668,7 +3716,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 187
+"text": 191
 }
 ]
 },
@@ -3684,7 +3732,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 188
+"text": 192
 }
 ]
 },
@@ -3700,7 +3748,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 188
+"text": 192
 }
 ]
 },
@@ -3716,7 +3764,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 188
+"text": 192
 }
 ]
 },
@@ -3744,15 +3792,15 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 189
+"text": 193
 },
 {
 "name": "LICENSE-APACHE",
-"text": 190
+"text": 194
 },
 {
 "name": "LICENSE-MIT",
-"text": 191
+"text": 195
 }
 ]
 },
@@ -3764,15 +3812,15 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 192
+"text": 196
 },
 {
 "name": "LICENSE-APACHE",
-"text": 193
+"text": 197
 },
 {
 "name": "LICENSE-MIT",
-"text": 194
+"text": 198
 }
 ]
 },
@@ -3784,15 +3832,15 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 195
+"text": 199
 },
 {
 "name": "LICENSE-APACHE",
-"text": 193
+"text": 197
 },
 {
 "name": "LICENSE-MIT",
-"text": 196
+"text": 200
 }
 ]
 },
@@ -3808,7 +3856,7 @@
 },
 {
 "name": "LICENSE.MIT",
-"text": 197
+"text": 201
 }
 ]
 },
@@ -3820,11 +3868,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 198
+"text": 202
 },
 {
 "name": "LICENSE-MIT",
-"text": 199
+"text": 203
 }
 ]
 },
@@ -3836,7 +3884,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 200
+"text": 204
 }
 ]
 },
@@ -3848,7 +3896,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 201
+"text": 205
 }
 ]
 },
@@ -3864,11 +3912,11 @@
 },
 {
 "name": "LICENSE-MIT.md",
-"text": 202
+"text": 206
 },
 {
 "name": "LICENSE-ZLIB.md",
-"text": 203
+"text": 207
 }
 ]
 },
@@ -3996,7 +4044,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 204
+"text": 208
 }
 ]
 },
@@ -4008,11 +4056,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 205
+"text": 209
 },
 {
 "name": "LICENSE-MIT",
-"text": 206
+"text": 210
 }
 ]
 },
@@ -4024,7 +4072,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 207
+"text": 211
 }
 ]
 },
@@ -4036,7 +4084,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 208
+"text": 212
 }
 ]
 },
@@ -4048,15 +4096,15 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 209
+"text": 213
 },
 {
 "name": "LICENSE-BoringSSL",
-"text": 210
+"text": 214
 },
 {
 "name": "LICENSE-other-bits",
-"text": 211
+"text": 215
 }
 ]
 },
@@ -4100,7 +4148,7 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 212
+"text": 216
 },
 {
 "name": "LICENSE-APACHE",
@@ -4108,7 +4156,7 @@
 },
 {
 "name": "LICENSE-Apache-2.0_WITH_LLVM-exception",
-"text": 213
+"text": 217
 },
 {
 "name": "LICENSE-MIT",
@@ -4144,11 +4192,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 214
+"text": 218
 },
 {
 "name": "LICENSE-MIT",
-"text": 215
+"text": 219
 }
 ]
 },
@@ -4164,7 +4212,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 216
+"text": 220
 }
 ]
 },
@@ -4176,7 +4224,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 217
+"text": 221
 }
 ]
 },
@@ -4208,7 +4256,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 218
+"text": 222
 }
 ]
 },
@@ -4224,7 +4272,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 219
+"text": 223
 }
 ]
 },
@@ -4240,7 +4288,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 219
+"text": 223
 }
 ]
 },
@@ -4256,7 +4304,7 @@
 },
 {
 "name": "LICENSE-GPLv2",
-"text": 220
+"text": 224
 }
 ]
 },
@@ -4332,11 +4380,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 221
+"text": 225
 },
 {
 "name": "LICENSE-MIT",
-"text": 222
+"text": 226
 }
 ]
 },
@@ -4352,7 +4400,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 223
+"text": 227
 }
 ]
 },
@@ -4364,7 +4412,7 @@
 "files": [
 {
 "name": "LICENSE.md",
-"text": 224
+"text": 228
 }
 ]
 },
@@ -4376,7 +4424,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 225
+"text": 229
 }
 ]
 },
@@ -4436,7 +4484,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 226
+"text": 230
 }
 ]
 },
@@ -4448,7 +4496,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 227
+"text": 231
 }
 ]
 },
@@ -4464,7 +4512,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 228
+"text": 232
 }
 ]
 },
@@ -4512,7 +4560,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 229
+"text": 233
 }
 ]
 },
@@ -4540,7 +4588,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 230
+"text": 234
 }
 ]
 },
@@ -4556,7 +4604,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 231
+"text": 235
 }
 ]
 },
@@ -4568,7 +4616,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 232
+"text": 236
 }
 ]
 },
@@ -4580,7 +4628,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 233
+"text": 237
 }
 ]
 },
@@ -4592,7 +4640,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 234
+"text": 238
 }
 ]
 },
@@ -4608,7 +4656,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 235
+"text": 239
 }
 ]
 },
@@ -4664,7 +4712,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 236
+"text": 240
 }
 ]
 },
@@ -4680,7 +4728,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 237
+"text": 241
 }
 ]
 },
@@ -4692,7 +4740,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 238
+"text": 242
 }
 ]
 },
@@ -4708,7 +4756,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 239
+"text": 243
 }
 ]
 },
@@ -4724,7 +4772,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 239
+"text": 243
 }
 ]
 },
@@ -4740,7 +4788,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 240
+"text": 244
 }
 ]
 },
@@ -4756,7 +4804,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 241
+"text": 245
 }
 ]
 },
@@ -4852,7 +4900,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 242
+"text": 246
 }
 ]
 },
@@ -4864,7 +4912,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 243
+"text": 247
 }
 ]
 },
@@ -4876,7 +4924,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 243
+"text": 247
 }
 ]
 },
@@ -4904,7 +4952,7 @@
 },
 {
 "name": "LICENSE-MIT.md",
-"text": 244
+"text": 248
 },
 {
 "name": "LICENSE-ZLIB.md",
@@ -4920,7 +4968,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 245
+"text": 249
 }
 ]
 },
@@ -4932,7 +4980,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 246
+"text": 250
 }
 ]
 },
@@ -4944,11 +4992,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 247
+"text": 251
 },
 {
 "name": "LICENSE-MIT",
-"text": 248
+"text": 252
 }
 ]
 },
@@ -4960,7 +5008,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 245
+"text": 249
 }
 ]
 },
@@ -4972,7 +5020,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 249
+"text": 253
 }
 ]
 },
@@ -4984,7 +5032,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 250
+"text": 254
 }
 ]
 },
@@ -4996,7 +5044,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 249
+"text": 253
 }
 ]
 },
@@ -5008,7 +5056,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 249
+"text": 253
 }
 ]
 },
@@ -5020,7 +5068,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 251
+"text": 255
 }
 ]
 },
@@ -5032,7 +5080,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 251
+"text": 255
 }
 ]
 },
@@ -5044,7 +5092,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 251
+"text": 255
 }
 ]
 },
@@ -5056,7 +5104,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 252
+"text": 256
 }
 ]
 },
@@ -5072,7 +5120,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 253
+"text": 257
 }
 ]
 },
@@ -5084,7 +5132,7 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 254
+"text": 258
 },
 {
 "name": "LICENSE-APACHE",
@@ -5092,7 +5140,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 255
+"text": 259
 }
 ]
 },
@@ -5112,7 +5160,7 @@
 },
 {
 "name": "LICENSE-UNICODE",
-"text": 256
+"text": 260
 }
 ]
 },
@@ -5136,11 +5184,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 257
+"text": 261
 },
 {
 "name": "LICENSE-MIT",
-"text": 258
+"text": 262
 }
 ]
 },
@@ -5152,7 +5200,7 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 259
+"text": 263
 },
 {
 "name": "LICENSE-APACHE",
@@ -5160,7 +5208,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 255
+"text": 259
 }
 ]
 },
@@ -5172,7 +5220,7 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 259
+"text": 263
 },
 {
 "name": "LICENSE-APACHE",
@@ -5180,7 +5228,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 255
+"text": 259
 }
 ]
 },
@@ -5192,7 +5240,7 @@
 "files": [
 {
 "name": "LICENSE.txt",
-"text": 260
+"text": 264
 }
 ]
 },
@@ -5220,7 +5268,7 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 261
+"text": 265
 },
 {
 "name": "LICENSE-APACHE",
@@ -5240,7 +5288,7 @@
 "files": [
 {
 "name": "COPYRIGHT",
-"text": 262
+"text": 266
 },
 {
 "name": "LICENSE-APACHE",
@@ -5260,7 +5308,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 263
+"text": 267
 }
 ]
 },
@@ -5276,7 +5324,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 264
+"text": 268
 }
 ]
 },
@@ -5288,7 +5336,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 265
+"text": 269
 }
 ]
 },
@@ -5364,11 +5412,11 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 266
+"text": 270
 },
 {
 "name": "LICENSE-MIT",
-"text": 267
+"text": 271
 }
 ]
 },
@@ -5384,7 +5432,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 268
+"text": 272
 }
 ]
 },
@@ -5516,7 +5564,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 269
+"text": 273
 }
 ]
 },
@@ -5532,7 +5580,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 270
+"text": 274
 },
 {
 "name": "UNLICENSE",
@@ -5548,7 +5596,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 271
+"text": 275
 }
 ]
 },
@@ -5560,11 +5608,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5576,11 +5624,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5592,11 +5640,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5608,11 +5656,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5624,11 +5672,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5640,11 +5688,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5656,11 +5704,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5672,11 +5720,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5688,11 +5736,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5704,11 +5752,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5720,11 +5768,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5736,11 +5784,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5768,11 +5816,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5784,11 +5832,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5800,11 +5848,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5816,11 +5864,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5832,11 +5880,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5848,11 +5896,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5864,11 +5912,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5880,11 +5928,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5896,11 +5944,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5912,11 +5960,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5928,11 +5976,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5944,11 +5992,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5960,11 +6008,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5976,11 +6024,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -5992,11 +6040,11 @@
 "files": [
 {
 "name": "license-apache-2.0",
-"text": 272
+"text": 276
 },
 {
 "name": "license-mit",
-"text": 273
+"text": 277
 }
 ]
 },
@@ -6032,7 +6080,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 274
+"text": 278
 }
 ]
 },
@@ -6044,7 +6092,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 275
+"text": 279
 }
 ]
 },
@@ -6060,7 +6108,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 276
+"text": 280
 }
 ]
 },
@@ -6100,7 +6148,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 235
+"text": 239
 }
 ]
 },
@@ -6112,15 +6160,15 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 277
+"text": 281
 },
 {
 "name": "LICENSE-BSD",
-"text": 278
+"text": 282
 },
 {
 "name": "LICENSE-MIT",
-"text": 279
+"text": 283
 }
 ]
 },
@@ -6132,15 +6180,15 @@
 "files": [
 {
 "name": "LICENSE-APACHE",
-"text": 277
+"text": 281
 },
 {
 "name": "LICENSE-BSD",
-"text": 278
+"text": 282
 },
 {
 "name": "LICENSE-MIT",
-"text": 279
+"text": 283
 }
 ]
 },
@@ -6180,7 +6228,7 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 280
+"text": 284
 }
 ]
 },
@@ -6228,7 +6276,7 @@
 "files": [
 {
 "name": "LICENSE",
-"text": 281
+"text": 285
 }
 ]
 },
@@ -6256,11 +6304,11 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 282
+"text": 286
 },
 {
 "name": "LICENSE-ZLIB",
-"text": 283
+"text": 287
 }
 ]
 },
@@ -6272,7 +6320,7 @@
 "files": [
 {
 "name": "MIT (standard text; the package has no license file)",
-"text": 284
+"text": 288
 }
 ]
 },
@@ -6288,11 +6336,11 @@
 },
 {
 "name": "LICENSE-MIT",
-"text": 282
+"text": 286
 },
 {
 "name": "LICENSE-ZLIB",
-"text": 283
+"text": 287
 }
 ]
 }
@@ -6466,11 +6514,15 @@
 "Permission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"),to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL\nTHE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE \nSOFTWARE.",
 "MIT License\n\nCopyright (c) Steven Sheldon\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
 "Copyright (c) the objc2-app-kit authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
+"Copyright (c) the objc2-av-foundation authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-cloud-kit authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
+"Copyright (c) the objc2-core-audio authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
+"Copyright (c) the objc2-core-audio-types authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-core-data authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-core-foundation authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-core-graphics authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-core-image authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
+"Copyright (c) the objc2-core-media authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-core-text authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-core-video authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",
 "Copyright (c) the objc2-foundation authors\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.",

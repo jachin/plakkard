@@ -130,7 +130,6 @@ async fn import_video(
     original_ext: &str,
     dest: &Path,
 ) -> Result<String, ImportError> {
-    let tools = video::Tools::find()?;
     let work = tempfile::tempdir()?;
     let original = work.path().join(format!("original.{original_ext}"));
     let converted = work.path().join("converted.mp4");
@@ -138,7 +137,7 @@ async fn import_video(
     client
         .download_to(&asset.id, Rendition::Original, &original)
         .await?;
-    let how = video::convert(&tools, &original, &converted).await?;
+    let how = video::convert(&original, &converted).await?;
     tokio::fs::copy(&converted, dest).await?;
     Ok(format!("{original_ext}→mp4, {how}"))
 }
@@ -382,12 +381,12 @@ mod tests {
 
     #[tokio::test]
     async fn imports_video_as_mp4() {
-        let Some(tools) = crate::video::tests::tools_or_skip() else {
+        let Some(tools) = crate::video::ffmpeg::tests::tools_or_skip() else {
             return;
         };
         let src = tempfile::tempdir().unwrap();
         let clip = src.path().join("clip.mov");
-        crate::video::tests::make_clip(
+        crate::video::ffmpeg::tests::make_clip(
             &tools,
             &clip,
             &[
@@ -425,7 +424,7 @@ mod tests {
             imported.item.conversion.as_deref(),
             Some("mov→mp4, hevc→h264")
         );
-        let p = crate::video::probe(&tools, &dir.path().join("IMG_0415.mp4"))
+        let p = crate::video::ffmpeg::probe(&tools, &dir.path().join("IMG_0415.mp4"))
             .await
             .unwrap();
         assert_eq!(p.video_codec, "h264");

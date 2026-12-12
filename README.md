@@ -22,10 +22,12 @@ devbox run bundle   # build target/bundle/Plakkard.app and Plakkard-<version>.dm
 
 Or `devbox shell` and use `cargo` directly.
 
-Video import runs `ffmpeg` and `ffprobe` (devbox provides them). The app
-looks next to its own executable, on `PATH`, and on macOS in Homebrew's and
-MacPorts' folders, so an app opened from the Finder finds `brew install
-ffmpeg`. Otherwise install an ffmpeg build with libx264 and zimg.
+Videos: on macOS, the system's AVFoundation converts them; ffmpeg is only
+needed for the odd format macOS can't read (MKV, WebM, AVI…). On Windows and
+Linux, video import needs `ffmpeg` and `ffprobe` (an ffmpeg build with
+libx264 and zimg; devbox provides one). The app looks next to its own
+executable, on `PATH`, and on macOS in Homebrew's and MacPorts' folders.
+Built-in options for Windows: [docs/windows-video.md](docs/windows-video.md).
 
 ### macOS app bundle
 
@@ -44,7 +46,8 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
   (hardened runtime, timestamped), then notarize the `.dmg` with
   `xcrun notarytool submit … --wait` and `xcrun stapler staple`. Otherwise
   Gatekeeper refuses the download, and people must right-click → Open.
-- ffmpeg isn't bundled (see above).
+- Videos need nothing extra on macOS (AVFoundation); ffmpeg isn't bundled,
+  and is only used, if installed, for formats macOS can't read.
 
 ## Keyboard shortcuts
 
@@ -100,5 +103,7 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [ ] Export: ZIP with Exif (photos) and XMP sidecars (videos), round-trip verification
 - [x] Organize tab (thumbnail grid with captions) and Captions tab (large picture, previous/next)
 - [ ] Drag-and-drop reordering
-- [ ] Per-file progress for long video conversions; hardware encoding (VideoToolbox/NVENC/QSV)
+- [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)
+- [ ] Windows: built-in conversion (see docs/windows-video.md)
+- [ ] Per-file progress for long video conversions
 - [ ] Remove an item from the gallery

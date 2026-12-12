@@ -1,4 +1,5 @@
-//! Converting videos to H.264/AAC MP4 with ffmpeg.
+//! Converting videos to H.264/AAC MP4 with ffmpeg: on Windows (and Linux),
+//! and on macOS for formats the system can't read.
 //! See DESIGN.md, "Converting videos → MP4".
 //!
 //! - Already H.264 (8-bit 4:2:0) with AAC or no audio: remux only, no quality loss.
@@ -15,22 +16,7 @@ use std::process::Stdio;
 use serde::Deserialize;
 use tokio::process::Command;
 
-#[derive(Debug, thiserror::Error)]
-pub enum VideoError {
-    #[error(
-        "{0} wasn't found. Install ffmpeg (with ffprobe), e.g. `brew install ffmpeg` on a \
-         Mac, or run the app from the project's devbox environment."
-    )]
-    ToolMissing(&'static str),
-    #[error("the video has no video stream")]
-    NoVideoStream,
-    #[error("ffprobe couldn't read the video: {0}")]
-    Probe(String),
-    #[error("ffmpeg failed: {0}")]
-    Ffmpeg(String),
-    #[error("{0}")]
-    Io(#[from] std::io::Error),
-}
+use super::VideoError;
 
 /// Paths of the ffmpeg and ffprobe executables.
 #[derive(Debug, Clone)]
@@ -47,6 +33,16 @@ impl Tools {
             ffmpeg: find_in(&dirs, "ffmpeg").ok_or(VideoError::ToolMissing("ffmpeg"))?,
             ffprobe: find_in(&dirs, "ffprobe").ok_or(VideoError::ToolMissing("ffprobe"))?,
         })
+    }
+
+    #[cfg(test)] // for tests that make or inspect clips
+    pub fn ffmpeg(&self) -> &Path {
+        &self.ffmpeg
+    }
+
+    #[cfg(test)] // for tests that make or inspect clips
+    pub fn ffprobe(&self) -> &Path {
+        &self.ffprobe
     }
 }
 
@@ -442,7 +438,10 @@ pub(crate) mod tests {
         assert!(status.success(), "making test clip failed");
     }
 
-    async fn format_tags(tools: &Tools, path: &Path) -> std::collections::HashMap<String, String> {
+    pub(crate) async fn format_tags(
+        tools: &Tools,
+        path: &Path,
+    ) -> std::collections::HashMap<String, String> {
         let out = Command::new(&tools.ffprobe)
             .args(["-v", "error", "-print_format", "json", "-show_format"])
             .arg(path)

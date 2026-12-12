@@ -47,7 +47,7 @@ only as a source of assets via its REST API.
 | JPEG Exif write | `little_exif` (to verify: `UserComment` charset prefix support) | Fallback: build the APP1 segment ourselves with `img-parts` |
 | XMP (sidecars, MP4 embed) | `xmp_toolkit` (Adobe XMP Toolkit bindings) | Builds C++ from source; supports MP4/MOV embedding |
 | Image decode/encode | `image` (JPEG only: rotation fix-ups, thumbnails) | Format conversion is done by Immich, see *Converting photos* |
-| Video | `ffmpeg` binary, invoked as a subprocess | Found next to the executable, on `PATH`, or in Homebrew/MacPorts folders on macOS (a Finder-launched app has a minimal `PATH`); bundling later |
+| Video | macOS: AVFoundation via `objc2-av-foundation`. Elsewhere: `ffmpeg` binary, invoked as a subprocess | ffmpeg is found next to the executable, on `PATH`, or in Homebrew/MacPorts folders on macOS (a Finder-launched app has a minimal `PATH`) |
 
 Licenses: `scripts/licenses.py` reads `cargo metadata` for the macOS and
 Windows targets and writes `assets/licenses.json` — each crate linked into
@@ -199,13 +199,43 @@ scans the project and:
 
 ### Converting videos → MP4
 
-- Target: **H.264 video + AAC audio in MP4**, `+faststart`, for the widest
-  browser support.
+- Target: **H.264 video + AAC audio in MP4**, index at the front
+  ("faststart"), SDR, original resolution and frame rate. This is the master
+  copy: a separate tool makes the web versions, so it only has to be clearly
+  better than those.
+- `src/video/mod.rs` picks how: AVFoundation on macOS, ffmpeg elsewhere and
+  on macOS for formats the system can't read (if ffmpeg is installed; else
+  an error saying so).
+
+**macOS (`src/video/apple.rs`, AVFoundation):**
+
+- The first video and audio tracks go into a composition (dropping iPhone
+  metadata tracks), keeping the video's rotation.
+- H.264 that isn't HDR, with AAC or no audio: passthrough export, no quality
+  loss.
+- Otherwise: the export session's H.264 "highest quality" preset, on the
+  hardware encoder. HDR (HLG, PQ, Dolby Vision) is tone-mapped to SDR
+  BT.709 by AVFoundation, since H.264 presets are SDR; rotation gets applied
+  to the pixels. Measured on test clips against the source: SSIM 0.998 at
+  1080p (≈ 9 Mb/s) and 0.996 at 4K (≈ 25 Mb/s), against x264 CRF 20's 0.998
+  at a similar size, and 2–10× faster.
+- Untagged colour (no colour primaries/transfer in the file) is assumed to
+  be something other than BT.709 and shifted a little; phone videos are
+  always tagged.
+- Metadata: AVFoundation's MP4 writer drops QuickTime `mdta` items, which is
+  how iPhones store the date and place. So the recording date is written as
+  `©day` (ISO 8601, UTC) and an `mdta` location as `©xyz`, which it keeps.
+  The `mvhd` date becomes the conversion time.
+- Thumbnails: `AVAssetImageGenerator`, a frame a second in, upright.
+
+**ffmpeg (`src/video/ffmpeg.rs`; Windows, Linux, fallback):**
+
 - If the original is already H.264/AAC: **remux only** (`-c copy`), no quality loss.
 - Otherwise (e.g. iPhone HEVC `.MOV`): re-encode with `ffmpeg` (x264, CRF 20,
   preset medium, original resolution and frame rate). Audio is copied if it's
-  already AAC, else encoded to AAC 192k. Hardware encoders (VideoToolbox,
-  NVENC, QSV) are a later speed-up.
+  already AAC, else encoded to AAC 192k. Windows' built-in
+  alternatives (Media Foundation, `MediaTranscoder`) are in
+  [docs/windows-video.md](docs/windows-video.md).
 - Only the first video and first audio stream are kept (iPhone metadata
   tracks are dropped).
 - Work happens in a local temp folder; only the finished MP4 is copied to the
@@ -353,8 +383,9 @@ exiv2 to confirm compatibility with the blog script.
 
 ## Open questions
 
-- **ffmpeg:** require it installed (with zimg for HDR tone mapping), or bundle
-  it per platform? Bundling a GPL build (x264) has licensing obligations.
+- **ffmpeg on Windows:** require it installed (with zimg for HDR tone
+  mapping), bundle it (a GPL build with x264 has licensing obligations), or
+  use Windows' own (docs/windows-video.md)? macOS no longer needs it.
 - **Video size:** keep original resolution, or cap it (e.g. 1080p) for the blog?
 - **Blog script library:** if it uses exiv2/pyexiv2/gexiv2, mirror its reads
   in the verification tests.
@@ -363,4 +394,4 @@ exiv2 to confirm compatibility with the blog script.
 
 - Send descriptions (and captions) back to Immich using the stored asset IDs.
 - Optionally mirror a gallery as a (flattened) Immich album.
-- Bundle ffmpeg; drag-and-drop reordering.
+- Built-in video conversion on Windows; drag-and-drop reordering.

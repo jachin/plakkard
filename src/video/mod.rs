@@ -1,0 +1,74 @@
+//! Converting videos to H.264/AAC MP4, and frames for thumbnails.
+//! See DESIGN.md, "Converting videos → MP4".
+//!
+//! On macOS this uses the system's AVFoundation ([`apple`]): nothing to
+//! install, hardware encoding. ffmpeg ([`ffmpeg`]) does it elsewhere, and on
+//! macOS for formats the system can't read, when it's installed.
+
+#[cfg(target_os = "macos")]
+mod apple;
+pub mod ffmpeg;
+
+use std::path::Path;
+
+#[derive(Debug, thiserror::Error)]
+pub enum VideoError {
+    #[error(
+        "{0} wasn't found. Install ffmpeg (with ffprobe), or run the app from the project's \
+         devbox environment."
+    )]
+    ToolMissing(&'static str),
+    /// macOS can't read this video, and ffmpeg isn't installed to try.
+    #[error(
+        "macOS can't read this video ({0}). Installing ffmpeg (`brew install ffmpeg`) lets \
+         Plakkard convert it."
+    )]
+    Unreadable(String),
+    #[error("the video has no video stream")]
+    NoVideoStream,
+    #[error("ffprobe couldn't read the video: {0}")]
+    Probe(String),
+    #[error("ffmpeg failed: {0}")]
+    Ffmpeg(String),
+    /// AVFoundation's export failed.
+    #[error("converting the video failed: {0}")]
+    Export(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Converts `input` to an MP4 at `output` (which must not exist yet).
+/// Returns a description of what was done, e.g. `"hevc→h264, HDR tone-mapped"`.
+pub async fn convert(input: &Path, output: &Path) -> Result<String, VideoError> {
+    #[cfg(target_os = "macos")]
+    match apple::convert(input, output).await {
+        Err(VideoError::Unreadable(why)) => match ffmpeg::Tools::find() {
+            Ok(tools) => ffmpeg::convert(&tools, input, output).await,
+            Err(_) => Err(VideoError::Unreadable(why)),
+        },
+        done => done,
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let tools = ffmpeg::Tools::find()?;
+        ffmpeg::convert(&tools, input, output).await
+    }
+}
+
+/// One representative frame of `input` as a JPEG, scaled so neither side is
+/// larger than `max_side` (and never enlarged). For thumbnails.
+pub async fn frame_jpeg(input: &Path, max_side: u32) -> Result<Vec<u8>, VideoError> {
+    #[cfg(target_os = "macos")]
+    match apple::frame_jpeg(input, max_side).await {
+        Err(VideoError::Unreadable(why)) => match ffmpeg::Tools::find() {
+            Ok(tools) => ffmpeg::frame_jpeg(&tools, input, max_side).await,
+            Err(_) => Err(VideoError::Unreadable(why)),
+        },
+        done => done,
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let tools = ffmpeg::Tools::find()?;
+        ffmpeg::frame_jpeg(&tools, input, max_side).await
+    }
+}

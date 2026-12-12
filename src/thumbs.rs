@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageDecoder, ImageReader};
 
-use crate::video::{self, Tools};
+use crate::video;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Size {
@@ -59,8 +59,7 @@ pub async fn load(
     }
 
     let jpeg = if is_video(&file) {
-        let tools = Tools::find().map_err(|e| e.to_string())?;
-        video::frame_jpeg(&tools, &file, size.max_side())
+        video::frame_jpeg(&file, size.max_side())
             .await
             .map_err(|e| e.to_string())?
     } else {
@@ -189,13 +188,17 @@ mod tests {
 
     #[tokio::test]
     async fn video_thumbnail_is_a_frame() {
-        let Some(tools) = crate::video::tests::tools_or_skip() else {
+        let Some(tools) = crate::video::ffmpeg::tests::tools_or_skip() else {
             return;
         };
         let dir = tempfile::tempdir().unwrap();
         let clip = dir.path().join("clip.mp4");
-        crate::video::tests::make_clip(&tools, &clip, &["-c:v", "libx264", "-pix_fmt", "yuv420p"])
-            .await;
+        crate::video::ffmpeg::tests::make_clip(
+            &tools,
+            &clip,
+            &["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+        )
+        .await;
         // The test clip is 320×240: smaller than a thumbnail, so kept as is.
         let thumb = load(clip, Size::Thumb, None).await.unwrap();
         assert_eq!(dimensions(&thumb), (320, 240));
