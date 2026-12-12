@@ -24,11 +24,12 @@ pub enum Command {
     EditDescription,
     MoveEarlier,
     MoveLater,
+    MoveToFolder,
     Remove,
 }
 
 impl Command {
-    const ALL: [Command; 14] = [
+    const ALL: [Command; 15] = [
         Command::Settings,
         Command::Quit,
         Command::NewProject,
@@ -42,6 +43,7 @@ impl Command {
         Command::EditDescription,
         Command::MoveEarlier,
         Command::MoveLater,
+        Command::MoveToFolder,
         Command::Remove,
     ];
 
@@ -66,7 +68,7 @@ pub struct State {
     pub editable: bool,
     pub can_move_earlier: bool,
     pub can_move_later: bool,
-    /// Pictures are selected.
+    /// Pictures are selected (and can be moved to a folder or removed).
     pub can_remove: bool,
 }
 
@@ -82,12 +84,12 @@ pub fn enabled(command: Command, s: &State) -> bool {
         AddFromImmich => project && s.editable,
         MoveEarlier => project && s.can_move_earlier,
         MoveLater => project && s.can_move_later,
-        Remove => project && s.can_remove,
+        Remove | MoveToFolder => project && s.can_remove,
     }
 }
 
 /// The app-wide ⌘-keys (⌘ is Ctrl on Windows). The project's own keys
-/// (⌘1/⌘2/⌘E/⌘D) are taken by the project view.
+/// (⌘1/⌘2/⌘E/⌘D/⇧⌘M) are taken by the project view.
 pub fn shortcut(key: &Key, m: Modifiers) -> Option<Command> {
     if !m.command() || m.alt() {
         return None;
@@ -261,6 +263,12 @@ mod native {
                 &sep(),
                 &item(i, Command::MoveEarlier, "Move Earlier", None),
                 &item(i, Command::MoveLater, "Move Later", None),
+                &item(
+                    i,
+                    Command::MoveToFolder,
+                    "Move to Folder…",
+                    Some((shift_cmd, Code::KeyM)),
+                ),
                 &sep(),
                 &item(i, Command::Remove, "Remove…", None),
             ],

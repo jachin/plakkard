@@ -259,6 +259,59 @@ impl Project {
         Ok(())
     }
 
+    /// Moves pictures into the folder `to`, keeping their captions,
+    /// descriptions and Immich links. They go at the end of `to`'s order; a
+    /// name already taken there gets " 2", " 3"…. Keys that aren't pictures,
+    /// or are in `to` already, are skipped. Each move is recorded in `moved`
+    /// as (old key, new key). Stops at the first file that can't be moved;
+    /// everything before it has moved.
+    pub fn move_items(
+        &mut self,
+        keys: &[String],
+        to: &str,
+        moved: &mut Vec<(String, String)>,
+    ) -> io::Result<()> {
+        if !self.is_folder(to) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "no such folder"));
+        }
+        for key in keys {
+            let (folder, name) = key.rsplit_once('/').unwrap_or(("", key));
+            if folder == to || !self.gallery.items.contains_key(key) {
+                continue;
+            }
+            let target = unused_path(&self.path_of(to).join(name));
+            let new_name = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("made from a UTF-8 name")
+                .to_string();
+            let from = self.path_of(key);
+            if from.exists() {
+                fs::rename(&from, &target)?;
+            }
+            let new_key = join_key(to, &new_name);
+            let item = self.gallery.items.remove(key).expect("checked above");
+            self.gallery.items.insert(new_key.clone(), item);
+            for missing in &mut self.missing {
+                if missing == key {
+                    *missing = new_key.clone();
+                }
+            }
+            if let Some(f) = self.gallery.folders.get_mut(folder) {
+                f.order.retain(|n| n != name);
+            }
+            let order = &mut self
+                .gallery
+                .folders
+                .get_mut(to)
+                .expect("checked above")
+                .order;
+            order.push(new_name);
+            moved.push((key.clone(), new_key));
+        }
+        Ok(())
+    }
+
     /// Registers a file that is already on disk in `folder`, appending it to
     /// the folder's order. Returns its key.
     pub fn add_item(&mut self, folder: &str, file_name: &str, item: Item) -> String {
@@ -520,5 +573,55 @@ mod tests {
         let (reopened, report) = Project::open(&root).unwrap();
         assert!(report.added_items.is_empty());
         assert_eq!(reopened.children(""), ["Day 1", "b.jpg"]);
+    }
+
+    #[test]
+    fn moving_pictures_into_a_folder_keeps_their_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        let day = project.create_folder("", "Day 1").unwrap();
+        let caption = |c: &str| Item {
+            caption: c.into(),
+            ..Default::default()
+        };
+        for (folder, name) in [("", "a.jpg"), ("", "b.jpg"), (day.as_str(), "a.jpg")] {
+            fs::write(project.path_of(&join_key(folder, name)), name).unwrap();
+            project.add_item(folder, name, caption(&format!("{folder}/{name}")));
+        }
+
+        let keys = ["a.jpg".to_string(), "b.jpg".into(), "Day 1".into()];
+        let mut moved = Vec::new();
+        project.move_items(&keys, "Day 1", &mut moved).unwrap();
+
+        assert_eq!(
+            moved,
+            [
+                ("a.jpg".to_string(), "Day 1/a 2.jpg".to_string()),
+                ("b.jpg".into(), "Day 1/b.jpg".into()),
+            ]
+        );
+        assert_eq!(project.children(""), ["Day 1"], "folders stay put");
+        assert_eq!(project.children("Day 1"), ["a.jpg", "a 2.jpg", "b.jpg"]);
+        assert_eq!(project.gallery.items["Day 1/a 2.jpg"].caption, "/a.jpg");
+        assert_eq!(project.gallery.items["Day 1/a.jpg"].caption, "Day 1/a.jpg");
+        assert!(!root.join("a.jpg").exists());
+        assert!(root.join("Day 1").join("a 2.jpg").exists());
+
+        // Back to the root: already-there pictures are skipped.
+        moved.clear();
+        let back = ["Day 1/b.jpg".to_string()];
+        project.move_items(&back, "", &mut moved).unwrap();
+        project
+            .move_items(&["b.jpg".to_string()], "", &mut moved)
+            .unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(project.children(""), ["Day 1", "b.jpg"]);
+
+        // Reopening finds everything where gallery.json says.
+        project.save().unwrap();
+        let (reopened, report) = Project::open(&root).unwrap();
+        assert!(report.added_items.is_empty() && report.missing_items.is_empty());
+        assert_eq!(reopened.children("Day 1"), ["a.jpg", "a 2.jpg"]);
     }
 }

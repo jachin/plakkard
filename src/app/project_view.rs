@@ -9,7 +9,7 @@ use iced::widget::{
     button, center, checkbox, column, container, image, mouse_area, opaque, pick_list, row, rule,
     scrollable, space, stack, text, text_editor, text_input,
 };
-use iced::{ContentFit, Element, Length, Size as WindowSize, Task, keyboard, mouse};
+use iced::{ContentFit, Element, Length, Point, Size as WindowSize, Task, keyboard, mouse};
 
 /// How long after the last edit to save. Short enough that quitting soon after
 /// typing loses nothing; long enough not to write on every keystroke.
@@ -29,8 +29,24 @@ pub enum Message {
     /// A key taken before text fields see it; see [`shortcut`].
     Shortcut(Shortcut),
     SelectFolder(String),
-    /// A click on a card or list row (Shift adds a range, ⌘ toggles).
+    /// A press on a card or list row (Shift adds a range, ⌘ toggles). On a
+    /// picture in Organize it may become a drag; see [`Drag`].
     SelectItem(String),
+    /// Move the selected pictures into this folder (a drop, or the chooser).
+    MoveToFolder(String),
+    /// The folder chooser (⇧⌘M): its filter text, ↑/↓, Return, Esc, and
+    /// its list's scroll offset and visible height.
+    ChooserFilter(String),
+    ChooserStep(isize),
+    ChooserPick,
+    ChooserCancel,
+    ChooserScrolled(f32, f32),
+    /// The pointer, while a press on a card may turn into a drag.
+    PointerMoved(Point),
+    PointerReleased,
+    /// The pointer entered / left a folder (a card, or one in the sidebar).
+    DropTarget(String),
+    DropTargetLeft(String),
     /// Double-clicked in Organize: open a folder, or write about a picture.
     Open(String),
     /// Previous (-1) or next (+1) picture in the Captions view.
@@ -85,6 +101,28 @@ struct ImportProgress {
 }
 
 /// Asking before pictures are removed.
+/// Choosing a folder to move the selected pictures to, by keyboard.
+struct FolderChooser {
+    count: usize,
+    filter: String,
+    /// Index into [`ProjectView::chooser_options`].
+    highlighted: usize,
+    viewport: (f32, f32),
+}
+
+/// A press on a selected picture in Organize, which becomes a drag once the
+/// pointer has moved a little. Dropped on a folder, it moves the selection.
+struct Drag {
+    /// Where the pointer was first seen after the press.
+    from: Option<Point>,
+    at: Point,
+    started: bool,
+    /// A plain press on one of several selected cards keeps them all
+    /// selected, to drag them together; if no drag follows, the release
+    /// selects just this one, like a click.
+    collapse_to: Option<String>,
+}
+
 struct RemoveDialog {
     /// The pictures to remove, in folder order.
     keys: Vec<String>,
@@ -108,6 +146,10 @@ pub struct ProjectView {
     modifiers: keyboard::Modifiers,
     remove_dialog: Option<RemoveDialog>,
     ask_before_removing: bool,
+    chooser: Option<FolderChooser>,
+    drag: Option<Drag>,
+    /// The folder under the pointer, where a drag would drop.
+    drop_target: Option<String>,
     caption: String,
     description: text_editor::Content,
     dirty: bool,
@@ -150,6 +192,9 @@ impl ProjectView {
             anchor: None,
             modifiers: keyboard::Modifiers::empty(),
             remove_dialog: None,
+            chooser: None,
+            drag: None,
+            drop_target: None,
             // Tests never read or write the user's real settings.
             ask_before_removing: cfg!(test) || !Settings::load().skip_remove_confirmation,
             caption: String::new(),
@@ -186,7 +231,7 @@ impl ProjectView {
     /// What the menu bar needs to know (see [`super::menu::enabled`]).
     pub fn menu_state(&self) -> super::menu::State {
         super::menu::State {
-            blocked: self.remove_dialog.is_some(),
+            blocked: self.remove_dialog.is_some() || self.chooser.is_some(),
             project_open: true,
             editable: self.editable(),
             can_move_earlier: self.can_move(-1),
@@ -321,7 +366,66 @@ impl ProjectView {
                 self.grid_viewport = None;
                 self.list_viewport = None;
             }
-            Message::SelectItem(key) => self.click(key),
+            Message::SelectItem(key) => self.press(key),
+            Message::MoveToFolder(to) => return self.move_to_folder(to),
+            Message::ChooserFilter(filter) => {
+                if let Some(c) = &mut self.chooser {
+                    c.filter = filter;
+                    c.highlighted = 0;
+                }
+                return Ok(self.reveal_chosen());
+            }
+            Message::ChooserStep(delta) => {
+                let count = self.chooser_options().len();
+                if let Some(c) = &mut self.chooser
+                    && count > 0
+                {
+                    c.highlighted = c.highlighted.saturating_add_signed(delta).min(count - 1);
+                }
+                return Ok(self.reveal_chosen());
+            }
+            Message::ChooserPick => {
+                let chosen = self.chooser.as_ref().and_then(|c| {
+                    self.chooser_options()
+                        .into_iter()
+                        .nth(c.highlighted)
+                        .map(|f| f.key)
+                });
+                if let Some(to) = chosen {
+                    return self.move_to_folder(to);
+                }
+            }
+            Message::ChooserCancel => self.chooser = None,
+            Message::ChooserScrolled(offset, visible) => {
+                if let Some(c) = &mut self.chooser {
+                    c.viewport = (offset, visible);
+                }
+            }
+            Message::PointerMoved(at) => {
+                if let Some(drag) = &mut self.drag {
+                    let from = *drag.from.get_or_insert(at);
+                    drag.at = at;
+                    let (dx, dy) = (at.x - from.x, at.y - from.y);
+                    drag.started |= dx * dx + dy * dy > DRAG_START * DRAG_START;
+                }
+            }
+            Message::PointerReleased => {
+                if let Some(drag) = self.drag.take() {
+                    if drag.started {
+                        if let Some(to) = self.drop_target.clone() {
+                            return self.move_to_folder(to);
+                        }
+                    } else if let Some(key) = drag.collapse_to {
+                        self.select_item(Some(key));
+                    }
+                }
+            }
+            Message::DropTarget(key) => self.drop_target = Some(key),
+            Message::DropTargetLeft(key) => {
+                if self.drop_target.as_ref() == Some(&key) {
+                    self.drop_target = None;
+                }
+            }
             Message::Open(key) => return Ok(self.open(key)),
             Message::Step(delta) => return Ok(self.step(delta, false)),
             Message::MoveSelected(delta) => return Ok(self.move_selected(delta)),
@@ -484,6 +588,30 @@ impl ProjectView {
         self.anchor = self.item.clone();
     }
 
+    /// A press on a card: a click, unless it starts dragging the selection.
+    fn press(&mut self, key: String) {
+        let plain = !self.modifiers.shift() && !self.modifiers.command();
+        let keep = plain && self.is_selected(&key) && self.selection.len() > 1;
+        if keep {
+            self.set_current(Some(key.clone()));
+        } else {
+            self.click(key.clone());
+        }
+        let draggable = self.tab == Tab::Organize
+            && self.editable()
+            && self.project.gallery.items.contains_key(&key)
+            && self.is_selected(&key);
+        self.drag = draggable.then(|| Drag {
+            from: None,
+            at: Point::ORIGIN,
+            started: false,
+            collapse_to: keep.then(|| key.clone()),
+        });
+        if keep && !draggable {
+            self.select_item(Some(key));
+        }
+    }
+
     /// A click: Shift selects the range from the anchor, ⌘ (Ctrl) adds or
     /// takes away one card, a plain click selects just this one.
     fn click(&mut self, key: String) {
@@ -576,12 +704,18 @@ impl ProjectView {
         let Named(named) = key.as_ref() else {
             return Ok(Task::none());
         };
+        if self.chooser.is_some() {
+            return Ok(Task::none()); // the chooser takes its own keys
+        }
         if self.remove_dialog.is_some() {
             return match named {
                 N::Enter => self.confirm_remove(true),
                 N::Escape => self.confirm_remove(false),
                 _ => Ok(Task::none()),
             };
+        }
+        if named == N::Escape && self.drag.take().is_some() {
+            return Ok(Task::none());
         }
         // ⌫ or Delete, with or without ⌘ (Finder's ⌘⌫).
         if matches!(named, N::Backspace | N::Delete) && !m.shift() && !m.alt() {
@@ -612,10 +746,11 @@ impl ProjectView {
     }
 
     fn on_shortcut(&mut self, shortcut: Shortcut) -> Task<Message> {
-        if self.remove_dialog.is_some() {
+        if self.remove_dialog.is_some() || self.chooser.is_some() {
             return Task::none();
         }
         match shortcut {
+            Shortcut::MoveToFolder => self.open_chooser(),
             Shortcut::Tab(tab) => self.show_tab(tab),
             Shortcut::Caption => self.focus_field(Field::Caption),
             Shortcut::Description => self.focus_field(Field::Description),
@@ -808,27 +943,7 @@ impl ProjectView {
     /// Removes the pictures and saves at once (their files have moved), then
     /// selects the card after them, or before them at the end of the folder.
     fn remove_now(&mut self, keys: Vec<String>) -> Result<Task<Message>, String> {
-        let around = match self.tab {
-            Tab::Organize => self
-                .project
-                .children(&self.folder)
-                .iter()
-                .map(|c| join_key(&self.folder, c))
-                .collect(),
-            Tab::Captions => self.items_in_folder(),
-        };
-        let kept = |k: &&String| !keys.contains(k);
-        let next = around
-            .iter()
-            .rposition(|k| keys.contains(k))
-            .and_then(|last| {
-                around[last + 1..]
-                    .iter()
-                    .find(kept)
-                    .or_else(|| around[..last].iter().rev().find(kept))
-                    .cloned()
-            });
-
+        let next = self.next_after(&keys);
         let removed = self.project.remove_items(&keys);
         let items = &self.project.gallery.items;
         self.thumbs.retain(|k, _| items.contains_key(k));
@@ -844,6 +959,101 @@ impl ProjectView {
         removed.map_err(|e| format!("Couldn't remove a picture: {e}"))?;
         saved?;
         Ok(self.reveal_selection())
+    }
+
+    /// Moves the selected pictures into the folder `to` and saves at once
+    /// (their files have moved). The selection goes on to the card after
+    /// them, as when removing.
+    fn move_to_folder(&mut self, to: String) -> Result<Task<Message>, String> {
+        self.chooser = None;
+        self.drop_target = None;
+        let keys = self.selected_pictures();
+        if !self.editable() || keys.is_empty() || to == self.folder {
+            return Ok(Task::none());
+        }
+        let next = self.next_after(&keys);
+        let mut moved = Vec::new();
+        let result = self.project.move_items(&keys, &to, &mut moved);
+        for (old, new) in moved {
+            if let Some(thumb) = self.thumbs.remove(&old) {
+                self.thumbs.insert(new.clone(), thumb);
+            }
+            if let Some((key, _)) = &mut self.preview
+                && *key == old
+            {
+                *key = new;
+            }
+        }
+        self.select_item(next);
+        let saved = self.persist_if_editable();
+        result.map_err(|e| format!("Couldn't move a picture: {e}"))?;
+        saved?;
+        Ok(self.reveal_selection())
+    }
+
+    /// ⇧⌘M: choose a folder for the selected pictures.
+    fn open_chooser(&mut self) -> Task<Message> {
+        let count = self.selected_pictures().len();
+        if !self.editable() || count == 0 {
+            return Task::none();
+        }
+        self.chooser = Some(FolderChooser {
+            count,
+            filter: String::new(),
+            highlighted: 0,
+            viewport: (0.0, CHOOSER_HEIGHT),
+        });
+        Task::batch([
+            operation::focus(chooser_filter_id()),
+            operation::scroll_to(chooser_list_id(), AbsoluteOffset { x: 0.0, y: 0.0 }),
+        ])
+    }
+
+    /// The folders the chooser offers: every folder but this one, matching
+    /// the filter (any part of the name or path, ignoring case).
+    fn chooser_options(&self) -> Vec<FolderChoice> {
+        let filter = self
+            .chooser
+            .as_ref()
+            .map(|c| c.filter.trim().to_lowercase())
+            .unwrap_or_default();
+        self.all_folders()
+            .into_iter()
+            .filter(|f| f.key != self.folder && f.label.to_lowercase().contains(&filter))
+            .collect()
+    }
+
+    fn reveal_chosen(&self) -> Task<Message> {
+        let Some(c) = &self.chooser else {
+            return Task::none();
+        };
+        let top = c.highlighted as f32 * (CHOOSER_ROW + CHOOSER_GAP);
+        scroll_into_view(chooser_list_id(), top, CHOOSER_ROW, c.viewport)
+    }
+
+    /// The card to select once `keys` leave the folder: the first one after
+    /// them, or else the last one before them.
+    fn next_after(&self, keys: &[String]) -> Option<String> {
+        let around: Vec<String> = match self.tab {
+            Tab::Organize => self
+                .project
+                .children(&self.folder)
+                .iter()
+                .map(|c| join_key(&self.folder, c))
+                .collect(),
+            Tab::Captions => self.items_in_folder(),
+        };
+        let kept = |k: &&String| !keys.contains(k);
+        around
+            .iter()
+            .rposition(|k| keys.contains(k))
+            .and_then(|last| {
+                around[last + 1..]
+                    .iter()
+                    .find(kept)
+                    .or_else(|| around[..last].iter().rev().find(kept))
+                    .cloned()
+            })
     }
 
     /// Cards per row in the Organize grid, from the window width.
@@ -896,16 +1106,129 @@ impl ProjectView {
             Tab::Captions => self.captions_view(),
         };
         let screen = column![self.header(connected), rule::horizontal(1), body];
-        let screen: Element<'_, Message> =
-            Shortcuts::new(screen, |key, m| shortcut(key, m).map(Message::Shortcut)).into();
-        let Some(dialog) = &self.remove_dialog else {
-            return screen;
+        let screen = Shortcuts::new(screen, |key, m| shortcut(key, m).map(Message::Shortcut));
+        // Follow the pointer only while a press may become a drag.
+        let mut screen = mouse_area(screen).on_release(Message::PointerReleased);
+        if self.drag.is_some() {
+            screen = screen.on_move(Message::PointerMoved);
+        }
+        let mut layers: Vec<Element<'_, Message>> = vec![screen.into()];
+        if let Some(drag) = self.drag.as_ref().filter(|d| d.started) {
+            layers.push(self.drag_badge(drag.at));
+        }
+        let dialog = match (&self.remove_dialog, &self.chooser) {
+            (Some(d), _) => Some(remove_dialog(d)),
+            (None, Some(c)) => Some(self.chooser_dialog(c)),
+            (None, None) => None,
         };
-        let dim = center(remove_dialog(dialog)).style(|_| container::Style {
-            background: Some(iced::Color::BLACK.scale_alpha(0.35).into()),
-            ..Default::default()
-        });
-        stack![screen, opaque(dim)].into()
+        if let Some(dialog) = dialog {
+            let dim = center(dialog).style(|_| container::Style {
+                background: Some(iced::Color::BLACK.scale_alpha(0.35).into()),
+                ..Default::default()
+            });
+            layers.push(opaque(dim));
+        }
+        stack(layers).into()
+    }
+
+    /// Follows the pointer during a drag: how many pictures, and where to.
+    fn drag_badge(&self, at: Point) -> Element<'_, Message> {
+        let count = match self.selected_pictures().len() {
+            1 => "1 picture".to_string(),
+            n => format!("{n} pictures"),
+        };
+        let (label, ready) = match self.valid_drop_target() {
+            Some(to) => (format!("Move {count} to {}", folder_label(to)), true),
+            None => (count, false),
+        };
+        let badge =
+            container(text(label).size(13))
+                .padding([4, 10])
+                .style(move |t: &iced::Theme| {
+                    let palette = t.extended_palette();
+                    let pair = if ready {
+                        palette.primary.strong
+                    } else {
+                        palette.background.strong
+                    };
+                    container::Style {
+                        background: Some(pair.color.into()),
+                        text_color: Some(pair.text),
+                        border: iced::Border::default().rounded(6),
+                        ..Default::default()
+                    }
+                });
+        container(badge)
+            .padding(iced::Padding {
+                top: at.y + 14.0,
+                left: at.x + 14.0,
+                ..Default::default()
+            })
+            .into()
+    }
+
+    /// The folder a drag is over, unless it's where the pictures are now.
+    fn valid_drop_target(&self) -> Option<&String> {
+        self.drag.as_ref().filter(|d| d.started)?;
+        self.drop_target.as_ref().filter(|t| **t != self.folder)
+    }
+
+    fn chooser_dialog(&self, chooser: &FolderChooser) -> Element<'_, Message> {
+        let title = match chooser.count {
+            1 => "Move this picture to…".to_string(),
+            n => format!("Move {n} pictures to…"),
+        };
+        let options = self.chooser_options();
+        let list: Element<'_, Message> = if options.is_empty() {
+            text(if self.all_folders().len() > 1 {
+                "No folder matches."
+            } else {
+                "There are no other folders yet. Make one in the sidebar first."
+            })
+            .size(13)
+            .style(text::secondary)
+            .into()
+        } else {
+            let rows = options.into_iter().enumerate().map(|(i, f)| {
+                let style = if i == chooser.highlighted {
+                    button::primary
+                } else {
+                    button::text
+                };
+                button(text(f.label).size(14))
+                    .style(style)
+                    .width(Length::Fill)
+                    .height(CHOOSER_ROW)
+                    .on_press(Message::MoveToFolder(f.key))
+                    .into()
+            });
+            let list = scrollable(column(rows).spacing(CHOOSER_GAP))
+                .id(chooser_list_id())
+                .on_scroll(|v| Message::ChooserScrolled(v.absolute_offset().y, v.bounds().height))
+                .height(Length::Shrink);
+            container(list).max_height(CHOOSER_HEIGHT).into()
+        };
+        let body = column![
+            text(title).size(18),
+            text_input("Type to filter folders", &chooser.filter)
+                .id(chooser_filter_id())
+                .on_input(Message::ChooserFilter),
+            list,
+            row![
+                text("↑/↓ choose · Return moves · Esc cancels")
+                    .size(12)
+                    .style(text::secondary),
+                space::horizontal(),
+                button("Cancel")
+                    .style(button::secondary)
+                    .on_press(Message::ChooserCancel),
+            ]
+            .align_y(iced::Center),
+        ]
+        .spacing(12);
+        let dialog = container(body).padding(20).width(420).style(dialog_style);
+        // The chooser's keys come first, even in the filter field.
+        Shortcuts::new(dialog, chooser_key).into()
     }
 
     fn header(&self, connected: bool) -> Element<'_, Message> {
@@ -1031,16 +1354,20 @@ impl ProjectView {
     }
 
     fn folder_button<'a>(&self, key: &str, label: &'a str, depth: u16) -> Element<'a, Message> {
-        let style = if self.folder == key {
+        let target = self.valid_drop_target().is_some_and(|t| t == key);
+        let style = if self.folder == key || target {
             button::primary
         } else {
             button::text
         };
-        button(text(label))
+        let button = button(text(label))
             .style(style)
             .width(Length::Fill)
             .padding([4, 8 + depth * 14])
-            .on_press(Message::SelectFolder(key.to_string()))
+            .on_press(Message::SelectFolder(key.to_string()));
+        mouse_area(button)
+            .on_enter(Message::DropTarget(key.to_string()))
+            .on_exit(Message::DropTargetLeft(key.to_string()))
             .into()
     }
 
@@ -1065,7 +1392,8 @@ impl ProjectView {
             text(counts).size(12).style(text::secondary),
             space::horizontal(),
             text(format!(
-                "Arrows select (Shift: more) · Return opens · {ALT}←/→ moves · {DELETE} removes"
+                "Arrows select (Shift: more) · {ALT}←/→ moves · ⇧{CMD}M or drag to a folder \
+                 · {DELETE} removes"
             ))
             .size(12)
             .style(text::secondary),
@@ -1143,10 +1471,14 @@ impl ProjectView {
             .padding(8)
             .width(CARD_WIDTH)
             .height(CARD_HEIGHT)
-            .style(card_style(selected));
+            .style(card_style(
+                selected || self.valid_drop_target() == Some(&key),
+            ));
         mouse_area(card)
             .on_press(Message::SelectItem(key.clone()))
-            .on_double_click(Message::Open(key))
+            .on_double_click(Message::Open(key.clone()))
+            .on_enter(Message::DropTarget(key.clone()))
+            .on_exit(Message::DropTargetLeft(key))
             .interaction(mouse::Interaction::Pointer)
             .into()
     }
@@ -1449,6 +1781,12 @@ impl ProjectView {
 
 /// How many thumbnails to make at once.
 const THUMB_CONCURRENCY: usize = 4;
+/// How far (logical px) the pointer moves after a press before it's a drag.
+const DRAG_START: f32 = 5.0;
+/// The folder chooser's rows and list height.
+const CHOOSER_ROW: f32 = 30.0;
+const CHOOSER_GAP: f32 = 2.0;
+const CHOOSER_HEIGHT: f32 = 320.0;
 /// The square a grid card's thumbnail fits in.
 const THUMB: f32 = 180.0;
 const CARD_WIDTH: f32 = THUMB + 16.0;
@@ -1527,19 +1865,47 @@ fn remove_dialog(dialog: &RemoveDialog) -> Element<'_, Message> {
     container(body.push(buttons))
         .padding(20)
         .max_width(440)
-        .style(|t: &iced::Theme| {
-            let palette = t.extended_palette();
-            container::Style {
-                background: Some(palette.background.base.color.into()),
-                border: iced::Border {
-                    color: palette.background.strong.color,
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                ..Default::default()
-            }
-        })
+        .style(dialog_style)
         .into()
+}
+
+fn dialog_style(t: &iced::Theme) -> container::Style {
+    let palette = t.extended_palette();
+    container::Style {
+        background: Some(palette.background.base.color.into()),
+        border: iced::Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// The folder chooser's keys.
+fn chooser_key(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Message> {
+    use keyboard::key::Named as N;
+    let keyboard::Key::Named(named) = key.as_ref() else {
+        return None;
+    };
+    if m.command() || m.alt() || m.control() {
+        return None;
+    }
+    match named {
+        N::ArrowUp => Some(Message::ChooserStep(-1)),
+        N::ArrowDown => Some(Message::ChooserStep(1)),
+        N::Enter => Some(Message::ChooserPick),
+        N::Escape => Some(Message::ChooserCancel),
+        _ => None,
+    }
+}
+
+fn chooser_filter_id() -> iced::widget::Id {
+    iced::widget::Id::new("chooser-filter")
+}
+
+fn chooser_list_id() -> iced::widget::Id {
+    iced::widget::Id::new("chooser-list")
 }
 
 fn grid_id() -> iced::widget::Id {
@@ -1622,6 +1988,8 @@ pub enum Shortcut {
     Caption,
     /// ⌘D: type the description.
     Description,
+    /// ⇧⌘M: choose a folder to move the selected pictures to.
+    MoveToFolder,
     /// Tab / Shift+Tab: the next / previous text field.
     FocusNext,
     FocusPrevious,
@@ -1642,7 +2010,13 @@ pub fn shortcut(key: &keyboard::Key, m: keyboard::Modifiers) -> Option<Shortcut>
     if m.alt() {
         return None;
     }
-    if m.command() && !m.shift() {
+    if m.command() && m.shift() {
+        return match key.as_ref() {
+            Character(c) if c.eq_ignore_ascii_case("m") => Some(Shortcut::MoveToFolder),
+            _ => None,
+        };
+    }
+    if m.command() {
         return match key.as_ref() {
             Character("1") => Some(Shortcut::Tab(Tab::Organize)),
             Character("2") => Some(Shortcut::Tab(Tab::Captions)),
@@ -1974,5 +2348,83 @@ mod tests {
         send(&mut view, key(Named::Delete));
         assert!(view.remove_dialog.is_none());
         assert_eq!(view.project.children(""), ["a.jpg"]);
+    }
+
+    #[test]
+    fn drag_onto_a_folder_or_file_with_the_chooser() {
+        use keyboard::key::Named;
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        project.create_folder("", "Day 1").unwrap();
+        project.create_folder("", "Day 2").unwrap();
+        for name in ["a", "b", "c", "d"] {
+            let file = format!("{name}.jpg");
+            std::fs::write(root.join(&file), b"").unwrap();
+            project.add_item("", &file, Item::default());
+        }
+        let (mut view, _) = ProjectView::new(project);
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        let at = |x| Message::PointerMoved(Point::new(x, 10.0));
+
+        // Select b and c, press b (both stay selected), drag onto Day 2.
+        send(&mut view, Message::SelectItem("b.jpg".into()));
+        send(
+            &mut view,
+            Message::Key(Key::Named(Named::ArrowRight), Modifiers::SHIFT),
+        );
+        send(&mut view, Message::Modifiers(Modifiers::empty())); // Shift let go
+        send(&mut view, Message::SelectItem("b.jpg".into()));
+        assert_eq!(view.selected_pictures(), ["b.jpg", "c.jpg"]);
+        send(&mut view, at(100.0));
+        send(&mut view, Message::DropTarget("Day 2".into()));
+        send(&mut view, at(102.0));
+        assert!(view.valid_drop_target().is_none(), "not a drag yet");
+        send(&mut view, at(140.0));
+        assert_eq!(view.valid_drop_target().map(String::as_str), Some("Day 2"));
+        send(&mut view, Message::PointerReleased);
+        assert_eq!(
+            view.project.children(""),
+            ["Day 1", "Day 2", "a.jpg", "d.jpg"]
+        );
+        assert_eq!(view.project.children("Day 2"), ["b.jpg", "c.jpg"]);
+        assert_eq!(view.item.as_deref(), Some("d.jpg"), "the card after them");
+
+        // A press without a drag is a plain click.
+        send(&mut view, Message::DropTargetLeft("Day 2".into()));
+        send(&mut view, Message::Modifiers(Modifiers::COMMAND));
+        send(&mut view, Message::SelectItem("a.jpg".into()));
+        send(&mut view, Message::Modifiers(Modifiers::empty()));
+        assert_eq!(view.selected_pictures(), ["a.jpg", "d.jpg"]);
+        send(&mut view, Message::SelectItem("d.jpg".into()));
+        send(&mut view, Message::PointerReleased);
+        assert_eq!(view.selected_pictures(), ["d.jpg"]);
+
+        // ⇧⌘M: every other folder, filtered by typing; ↓ and Return file it.
+        send(&mut view, Message::Shortcut(Shortcut::MoveToFolder));
+        let labels = |v: &ProjectView| -> Vec<String> {
+            v.chooser_options().into_iter().map(|f| f.label).collect()
+        };
+        assert_eq!(labels(&view), ["Day 1", "Day 2"]);
+        send(&mut view, Message::ChooserFilter("2".into()));
+        assert_eq!(labels(&view), ["Day 2"]);
+        send(&mut view, Message::ChooserFilter(String::new()));
+        send(&mut view, Message::ChooserStep(1));
+        send(&mut view, Message::ChooserStep(1));
+        send(&mut view, Message::ChooserPick);
+        assert!(view.chooser.is_none());
+        assert_eq!(view.project.children("Day 2"), ["b.jpg", "c.jpg", "d.jpg"]);
+
+        let (saved, _) = Project::open(&root).unwrap();
+        assert_eq!(
+            saved.children("Day 2"),
+            ["b.jpg", "c.jpg", "d.jpg"],
+            "saved at once"
+        );
+        assert!(root.join("Day 2").join("d.jpg").exists());
     }
 }

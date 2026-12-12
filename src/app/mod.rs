@@ -219,6 +219,7 @@ impl App {
             Command::EditDescription => self.update_project(P::Shortcut(Shortcut::Description)),
             Command::MoveEarlier => self.update_project(P::MoveSelected(-1)),
             Command::MoveLater => self.update_project(P::MoveSelected(1)),
+            Command::MoveToFolder => self.update_project(P::Shortcut(Shortcut::MoveToFolder)),
             Command::Remove => self.update_project(P::Remove),
         }
     }

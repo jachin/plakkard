@@ -283,7 +283,8 @@ exiv2 to confirm compatibility with the blog script.
     ↑/↓ also while typing a caption; Return in the caption field goes to the
     next picture; Esc leaves a text field.
   - Both: ⌥←/→ (Alt) moves the selected cards one place, together; ⌫ or
-    Delete (also ⌘⌫, as in Finder) removes the selected pictures.
+    Delete (also ⌘⌫, as in Finder) removes the selected pictures; ⇧⌘M
+    opens the folder chooser (below).
   - Shortcuts only see keys no text field used, so typing is never hijacked.
 - Removing pictures: asks first, in an in-app dialog with “Don't ask
   again” (kept in the user's settings as `skipRemoveConfirmation`, and
@@ -304,8 +305,24 @@ exiv2 to confirm compatibility with the blog script.
   lock first.
 - Settings is a pane in the main window (Iced's single-window
   `application`; a separate window would need `iced::daemon`).
-- Iced has no built-in drag-and-drop reordering; Earlier/Later buttons and
-  ⌥+arrows for now, drag reordering as a custom widget later.
+- Moving pictures to another folder (`Project::move_items`): the files are
+  renamed on disk into the folder (" 2"… on a name clash), their entries
+  keep their text and Immich links under the new key, and they go at the
+  end of the folder. gallery.json is saved at once, as for removing.
+  Selected folders stay put (moving folders isn't supported yet).
+  - Folder chooser (⇧⌘M, also Pictures › Move to Folder…): a dialog listing
+    every other folder by path; typing filters it, ↑/↓/Return/Esc are taken
+    by a `Shortcuts` wrapper so they work in the filter field.
+  - Drag and drop: Iced has none, so it's done by hand. A press on a
+    selected picture in Organize arms a drag; the project view's outer
+    `mouse_area` follows the pointer (only while armed) and becomes a drag
+    after 5 px. Folder cards and sidebar folders report enter/exit, which
+    gives the drop target; release over one moves the selection there. A
+    badge follows the pointer. A plain press on one of several selected
+    cards keeps them all selected (to drag them together) and becomes a
+    plain click on release if no drag followed. Esc cancels a drag.
+- Reordering within a folder is still Earlier/Later and ⌥+arrows; dragging
+  to reorder could reuse the drag above later.
 - Iced has no video player widget (the community one pulls in GStreamer).
   Videos show a poster frame; "Play" opens the file in the OS default player.
 

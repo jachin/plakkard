@@ -38,6 +38,8 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 | ↑ / ↓ while typing a caption | — | Previous / next picture |
 | Return | Open the folder, or write about the picture | Start typing the caption; in the caption, next picture |
 | ⌥← / ⌥→ | Move the selected pictures earlier / later | same |
+| ⇧⌘M | Move the selected pictures to a folder: type to filter, ↑/↓ to choose, Return to move | same |
+| Drag | Drag selected pictures onto a folder card or a folder in the sidebar to move them there | — |
 | ⌫ or Delete | Remove the selected pictures (asks first, unless you ticked “Don't ask again”) | same, when not typing |
 | Esc | Leave a text field | same |
 
