@@ -173,8 +173,11 @@ impl App {
             _ => None,
         });
         let heartbeat = match &self.screen {
-            Screen::Project(_) => iced::time::every(lock::HEARTBEAT_INTERVAL)
-                .map(|_| Message::Project(project_view::Message::Tick)),
+            Screen::Project(view) => Subscription::batch([
+                iced::time::every(lock::HEARTBEAT_INTERVAL)
+                    .map(|_| Message::Project(project_view::Message::Tick)),
+                view.subscription().map(Message::Project),
+            ]),
             Screen::Welcome { .. } => Subscription::none(),
         };
         let menu = menu::events().map(Message::Menu);

@@ -64,6 +64,7 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 | ⌘+click | Add a card to the selection, or take it out | same |
 | ↑ / ↓ while typing a caption | — | Previous / next picture |
 | Return | Open the folder, or write about the picture | Start typing the caption; in the caption, next picture |
+| Space | — | Play / pause a video |
 | ⌥← / ⌥→ | Move the selected pictures earlier / later | same |
 | ⇧⌘M | Move the selected pictures and folders to a folder: type to filter, ↑/↓ to choose, Return to move | same |
 | ⇧⌘D | Sort the folder's pictures and videos by when they were taken, oldest first | same |
@@ -107,6 +108,7 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Sort a folder by date taken (⇧⌘D)
 - [ ] Export: ZIP with Exif (photos) and XMP sidecars (videos), round-trip verification
 - [x] Organize tab (thumbnail grid with captions) and Captions tab (large picture, previous/next)
+- [x] Play videos in the Captions tab (macOS: AVPlayer, with sound; elsewhere: the system's player)
 - [ ] Drag-and-drop reordering
 - [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)
 - [ ] Windows: built-in conversion (see docs/windows-video.md)

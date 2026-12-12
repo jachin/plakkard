@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{
     button, center, checkbox, column, container, image, mouse_area, opaque, pick_list,
-    progress_bar, row, rule, scrollable, space, stack, text, text_editor, text_input,
+    progress_bar, row, rule, scrollable, slider, space, stack, text, text_editor, text_input,
 };
 use iced::{ContentFit, Element, Length, Point, Size as WindowSize, Task, keyboard, mouse};
 
@@ -70,6 +70,14 @@ pub enum Message {
     ListScrolled(f32, f32),
     ThumbLoaded(String, Result<image::Handle, String>),
     PreviewLoaded(String, Result<image::Handle, String>),
+    /// Play or pause the video in the Captions view (also Space).
+    PlayPause,
+    /// The video's slider moved: jump to this many seconds.
+    SeekTo(f32),
+    /// The window is about to draw: time to fetch the video's next frame.
+    VideoFrame,
+    /// Open the video in the system's own player (where Plakkard has none).
+    OpenVideo,
     CaptionChanged(String),
     DescriptionEdited(text_editor::Action),
     NewFolderNameChanged(String),
@@ -125,6 +133,17 @@ struct Drag {
     collapse_to: Option<String>,
 }
 
+/// The video in the Captions view, once Play (or the slider) loaded it.
+struct Video {
+    key: String,
+    player: crate::player::Player,
+    /// The last frame shown; until the first, the still preview is.
+    frame: Option<image::Handle>,
+    /// Waiting for a frame after loading or seeking while paused.
+    frame_due: bool,
+    error: Option<String>,
+}
+
 struct RemoveDialog {
     /// The pictures to remove, in folder order.
     keys: Vec<String>,
@@ -171,6 +190,7 @@ pub struct ProjectView {
     thumbs: HashMap<String, Picture>,
     /// The large picture of one item, for the Captions view.
     preview: Option<(String, Picture)>,
+    video: Option<Video>,
     cache_dir: Option<PathBuf>,
     /// Logical window size; the grid's columns follow from it.
     window: WindowSize,
@@ -218,6 +238,7 @@ impl ProjectView {
             tab: Tab::Organize,
             thumbs: HashMap::new(),
             preview: None,
+            video: None,
             cache_dir: thumbs::default_cache_dir(),
             window: WindowSize::new(1200.0, 760.0),
             grid_viewport: None,
@@ -381,7 +402,16 @@ impl ProjectView {
 
     pub fn update(&mut self, message: Message) -> Result<Task<Message>, String> {
         let edits_before = self.edits;
-        let task = Task::batch([self.handle(message)?, self.load_pictures()]);
+        let handled = self.handle(message);
+        // The video stops when its picture is no longer the one shown.
+        if self
+            .video
+            .as_ref()
+            .is_some_and(|v| self.tab != Tab::Captions || self.selected_picture() != Some(&v.key))
+        {
+            self.video = None;
+        }
+        let task = Task::batch([handled?, self.load_pictures()]);
         if self.edits == edits_before {
             return Ok(task);
         }
@@ -486,6 +516,30 @@ impl ProjectView {
             Message::ListScrolled(offset, height) => self.list_viewport = Some((offset, height)),
             Message::ThumbLoaded(key, result) => {
                 self.thumbs.insert(key, Picture::from(result));
+            }
+            Message::PlayPause => self.play_pause()?,
+            Message::SeekTo(seconds) => {
+                if let Some(video) = self.load_video()? {
+                    video.player.seek(seconds.into());
+                    video.frame_due = true;
+                }
+            }
+            Message::VideoFrame => {
+                if let Some(video) = &mut self.video {
+                    if let Some(e) = video.player.error() {
+                        video.error = Some(e);
+                        video.frame_due = false;
+                    }
+                    if let Some(f) = video.player.frame() {
+                        video.frame = Some(image::Handle::from_rgba(f.width, f.height, f.rgba));
+                        video.frame_due = false;
+                    }
+                }
+            }
+            Message::OpenVideo => {
+                if let Some(key) = self.selected_picture() {
+                    crate::player::open_externally(&self.project.path_of(key))?;
+                }
             }
             Message::PreviewLoaded(key, result) => {
                 if self.preview.as_ref().is_some_and(|(k, _)| *k == key) {
@@ -991,6 +1045,10 @@ impl ProjectView {
             (Tab::Captions, N::ArrowUp | N::ArrowLeft) => self.step(-1, more),
             (Tab::Captions, N::ArrowDown | N::ArrowRight) => self.step(1, more),
             (Tab::Captions, N::Enter) if !more => operation::focus(caption_id()),
+            (Tab::Captions, N::Space) if !more => {
+                self.play_pause()?;
+                Task::none()
+            }
             _ => Task::none(),
         })
     }
@@ -1828,6 +1886,104 @@ impl ProjectView {
 
     // ----- Captions -----
 
+    /// The current picture's video player, loading it if needed. `None` if
+    /// the current picture isn't a video.
+    fn load_video(&mut self) -> Result<Option<&mut Video>, String> {
+        let Some(key) = self.selected_picture().filter(|k| is_video(k)).cloned() else {
+            return Ok(None);
+        };
+        if self.video.as_ref().is_none_or(|v| v.key != key) {
+            let player = crate::player::Player::open(&self.project.path_of(&key))?;
+            self.video = Some(Video {
+                key,
+                player,
+                frame: None,
+                frame_due: true,
+                error: None,
+            });
+        }
+        Ok(self.video.as_mut())
+    }
+
+    /// Space / the Play button.
+    fn play_pause(&mut self) -> Result<(), String> {
+        if !cfg!(target_os = "macos") {
+            return self.update(Message::OpenVideo).map(|_| ());
+        }
+        if let Some(video) = self.load_video()? {
+            if video.player.is_playing() {
+                video.player.pause();
+                // The frame it stopped on.
+                video.frame_due = true;
+            } else {
+                video.player.play();
+            }
+        }
+        Ok(())
+    }
+
+    /// Frames while a video plays, or until one shows after loading or
+    /// seeking. Nothing otherwise, so a paused video costs nothing.
+    pub fn subscription(&self) -> iced::Subscription<Message> {
+        match &self.video {
+            Some(v) if v.frame_due || v.player.is_playing() => {
+                iced::window::frames().map(|_| Message::VideoFrame)
+            }
+            _ => iced::Subscription::none(),
+        }
+    }
+
+    /// The video's picture and its controls: Play/Pause, a slider through
+    /// it, and the time.
+    fn video_view<'a>(&'a self, key: &'a str) -> Element<'a, Message> {
+        let video = self.video.as_ref().filter(|v| v.key == key);
+        let picture: Element<'_, Message> = match video.and_then(|v| v.frame.clone()) {
+            Some(frame) => container(
+                image(frame)
+                    .content_fit(ContentFit::Contain)
+                    .width(Length::Fill)
+                    .height(Length::Fill),
+            )
+            .style(|t: &iced::Theme| container::Style {
+                background: Some(t.extended_palette().background.weak.color.into()),
+                ..Default::default()
+            })
+            .center(Length::Fill)
+            .into(),
+            None => self.picture(key, f32::INFINITY, Size::Preview),
+        };
+        let controls: Element<'_, Message> = if cfg!(target_os = "macos") {
+            let playing = video.is_some_and(|v| v.player.is_playing());
+            let position = video.map_or(0.0, |v| v.player.position());
+            let duration = video.and_then(|v| v.player.duration());
+            let play = button(if playing { "❚❚ Pause" } else { "▶ Play" })
+                .on_press(Message::PlayPause)
+                .width(96);
+            let track: Element<'_, Message> = match duration {
+                Some(d) => slider(0.0..=d as f32, position as f32, Message::SeekTo)
+                    .step(0.01_f32)
+                    .into(),
+                None => space::horizontal().into(),
+            };
+            let time = match duration {
+                Some(d) => format!("{} / {}", clock(position), clock(d)),
+                None => "Video".into(),
+            };
+            let mut controls = row![play, track, text(time).size(12)]
+                .spacing(10)
+                .align_y(iced::Center);
+            if let Some(e) = video.and_then(|v| v.error.as_deref()) {
+                controls = controls.push(text(e).size(12).style(text::danger));
+            }
+            controls.into()
+        } else {
+            button("▶ Play in the system's player")
+                .on_press(Message::OpenVideo)
+                .into()
+        };
+        column![picture, controls].spacing(8).into()
+    }
+
     fn captions_view(&self) -> Element<'_, Message> {
         row![
             container(self.caption_list()).width(280).padding(10),
@@ -1845,6 +2001,7 @@ impl ProjectView {
 
     fn picture_or_hint(&self) -> Element<'_, Message> {
         match self.selected_picture() {
+            Some(key) if is_video(key) => self.video_view(key),
             Some(key) => self.picture(key, f32::INFINITY, Size::Preview),
             None => container(text("This folder has no pictures.").style(text::secondary))
                 .center(Length::Fill)
@@ -2353,6 +2510,15 @@ fn folder_label(key: &str) -> String {
         "Gallery root".into()
     } else {
         key.replace('/', " / ")
+    }
+}
+
+/// Seconds as "1:05", or "1:02:05" past an hour.
+fn clock(seconds: f64) -> String {
+    let s = seconds.max(0.0).floor() as u64;
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
     }
 }
 
@@ -3049,5 +3215,13 @@ mod tests {
             .update(Message::Shortcut(Shortcut::SortByDate))
             .unwrap();
         assert_eq!(view.project.children("")[0], "c.jpg");
+    }
+
+    #[test]
+    fn video_times_read_like_a_clock() {
+        assert_eq!(clock(0.0), "0:00");
+        assert_eq!(clock(65.9), "1:05");
+        assert_eq!(clock(3725.0), "1:02:05");
+        assert_eq!(clock(f64::NAN), "0:00");
     }
 }

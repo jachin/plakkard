@@ -331,6 +331,13 @@ exiv2 to confirm compatibility with the blog script.
   - **Captions:** folder chooser and the folder's pictures on the left, the
     picture large in the middle, caption/description editor with
     Previous/Next on the right.
+    A video plays there (Play/Pause or Space, a slider to seek, the time).
+    On macOS AVPlayer decodes it and plays the sound; on each window frame
+    the app takes the current frame from an `AVPlayerItemVideoOutput` (BGRA,
+    at most 1920 px) and shows it as an image (`src/player.rs`). Window
+    frames are only asked for while it plays or a frame is due, so a paused
+    video costs nothing. It stops when another picture or tab is shown.
+    Elsewhere the button opens the video in the system's player.
 - Thumbnails (360 px) and previews (2048 px) are made from the gallery files
   (photos with the `image` crate, upright per Exif orientation; videos as one
   ffmpeg frame) and cached in the OS cache folder, keyed by path, size and
