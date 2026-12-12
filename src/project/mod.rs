@@ -229,31 +229,43 @@ impl Project {
         moved
     }
 
-    /// Takes pictures out of the gallery, with their captions and descriptions.
-    /// Their files move into [`REMOVED_DIR`] under the same relative path
-    /// (" 2", " 3"… added if a file of that name was removed before), so they
-    /// are out of the gallery but can still be got back by hand. Keys that
-    /// aren't pictures (folders) are skipped. Stops at the first file that
-    /// can't be moved; everything before it is already removed.
+    /// Takes pictures and folders out of the gallery: pictures with their
+    /// captions and descriptions, folders with everything in them. Their
+    /// files move into [`REMOVED_DIR`] under the same relative path (" 2",
+    /// " 3"… added if something of that name was removed before), so they
+    /// are out of the gallery but can still be got back by hand. The root
+    /// can't be removed. Stops at the first file that can't be moved;
+    /// everything before it is already removed.
     pub fn remove_items(&mut self, keys: &[String]) -> io::Result<()> {
         for key in keys {
-            if !self.gallery.items.contains_key(key) {
+            let is_folder = !key.is_empty() && self.is_folder(key);
+            if !is_folder && !self.gallery.items.contains_key(key) {
                 continue;
             }
             let from = self.path_of(key);
             if from.exists() {
-                let to = unused_path(
-                    &key.split('/')
-                        .fold(self.root.join(REMOVED_DIR), |p, s| p.join(s)),
-                );
+                let to = key
+                    .split('/')
+                    .fold(self.root.join(REMOVED_DIR), |p, s| p.join(s));
+                let to = if is_folder {
+                    unused_dir_path(&to)
+                } else {
+                    unused_path(&to)
+                };
                 if let Some(dir) = to.parent() {
                     fs::create_dir_all(dir)?;
                 }
                 hide(&self.root.join(REMOVED_DIR));
                 fs::rename(&from, &to)?;
             }
-            self.gallery.items.remove(key);
-            self.missing.retain(|k| k != key);
+            if is_folder {
+                self.gallery.items.retain(|k, _| !is_within(k, key));
+                self.gallery.folders.retain(|k, _| !is_within(k, key));
+                self.missing.retain(|k| !is_within(k, key));
+            } else {
+                self.gallery.items.remove(key);
+                self.missing.retain(|k| k != key);
+            }
             let (folder, name) = key.rsplit_once('/').unwrap_or(("", key));
             if let Some(f) = self.gallery.folders.get_mut(folder) {
                 f.order.retain(|n| n != name);
@@ -765,10 +777,10 @@ mod tests {
         fs::create_dir_all(root.join(REMOVED_DIR)).unwrap();
         fs::write(root.join(REMOVED_DIR).join("a.jpg"), "older").unwrap();
 
-        let keys = ["a.jpg".to_string(), "Day 1/c.jpg".into(), "Day 1".into()];
+        let keys = ["a.jpg".to_string(), "Day 1/c.jpg".into()];
         project.remove_items(&keys).unwrap();
 
-        assert_eq!(project.children(""), ["Day 1", "b.jpg"], "folders are kept");
+        assert_eq!(project.children(""), ["Day 1", "b.jpg"]);
         assert!(project.children("Day 1").is_empty());
         assert!(!project.gallery.items.contains_key("a.jpg"));
         let removed = root.join(REMOVED_DIR);
@@ -946,5 +958,53 @@ mod tests {
         drop(lock);
         let (reopened, _) = Project::open(&root).unwrap();
         assert_eq!(reopened.children(""), ["Day 1"]);
+    }
+
+    #[test]
+    fn removing_a_folder_takes_everything_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        let day = project.create_folder("", "Day 1").unwrap();
+        let beach = project.create_folder(&day, "Beach").unwrap();
+        project.create_folder("", "Day 10").unwrap();
+        for (folder, name) in [
+            ("", "a.jpg"),
+            (day.as_str(), "b.jpg"),
+            (beach.as_str(), "c.jpg"),
+            ("Day 10", "d.jpg"),
+        ] {
+            fs::write(project.path_of(&join_key(folder, name)), name).unwrap();
+            project.add_item(folder, name, Item::default());
+        }
+        // A folder of that name was removed before: keep both.
+        fs::create_dir_all(root.join(REMOVED_DIR).join("Day 1")).unwrap();
+
+        project.remove_items(&["Day 1".into()]).unwrap();
+
+        assert_eq!(project.children(""), ["Day 10", "a.jpg"]);
+        let mut items: Vec<_> = project.gallery.items.keys().cloned().collect();
+        items.sort();
+        // "Day 10" isn't inside "Day 1".
+        assert_eq!(items, ["Day 10/d.jpg", "a.jpg"]);
+        let mut folders: Vec<_> = project.gallery.folders.keys().cloned().collect();
+        folders.sort();
+        assert_eq!(folders, ["", "Day 10"]);
+        let removed = root.join(REMOVED_DIR).join("Day 1 2");
+        assert_eq!(
+            fs::read_to_string(removed.join("Beach/c.jpg")).unwrap(),
+            "c.jpg"
+        );
+        assert!(removed.join("b.jpg").exists());
+        assert!(!root.join("Day 1").exists());
+
+        // The root can't go.
+        project.remove_items(&["".into()]).unwrap();
+        assert!(root.join("a.jpg").exists());
+
+        project.save().unwrap();
+        let (reopened, report) = Project::open(&root).unwrap();
+        assert!(report.added_items.is_empty() && report.added_folders.is_empty());
+        assert_eq!(reopened.children(""), ["Day 10", "a.jpg"]);
     }
 }

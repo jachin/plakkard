@@ -143,7 +143,7 @@ ARM64 ones too when the `aarch64-pc-windows-msvc` Rust target is installed.
 | ⇧⌘M | Move the selected pictures and folders to a folder: type to filter, ↑/↓ to choose, Return to move | same |
 | ⇧⌘D | Sort the folder's pictures and videos by when they were taken, oldest first | same |
 | Drag | Drag selected pictures or folders onto a folder card or a folder in the sidebar to move them there | — |
-| ⌫ or Delete | Remove the selected pictures (asks first, unless you ticked “Don't ask again”) | same, when not typing |
+| ⌫ or Delete | Remove the selected pictures and folders (asks first; for pictures, not if you ticked “Don't ask again”) | Remove the selected pictures, when not typing |
 | Esc | Leave a text field | same |
 
 App-wide: ⌘N new project, ⌘O open project, ⌘W close project, ⌘, Settings,
@@ -184,7 +184,7 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Sort a folder by date taken (⇧⌘D)
 - [ ] Export: ZIP with Exif (photos) and XMP sidecars (videos), round-trip verification
 - [x] Organize tab (thumbnail grid with captions) and Captions tab (large picture, previous/next)
-- [x] Remove pictures and videos (⌫ or Pictures → Remove…; the files go to a hidden folder in the project, not the trash)
+- [x] Remove pictures, videos and folders (⌫ or Pictures → Remove…; the files go to a hidden folder in the project, not the trash)
 - [x] Play videos in the Captions tab (macOS: AVPlayer, with sound; elsewhere: the system's player)
 - [ ] Drag-and-drop reordering
 - [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)

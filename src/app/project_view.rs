@@ -145,10 +145,13 @@ struct Video {
 }
 
 struct RemoveDialog {
-    /// The pictures to remove, in folder order.
+    /// The pictures and folders to remove, in folder order.
     keys: Vec<String>,
-    /// Selected folders, which are kept.
+    /// "2 pictures and a folder".
+    what: String,
+    /// How many folders are among them, and how many pictures in those.
     folders: usize,
+    inside: usize,
     dont_ask: bool,
 }
 
@@ -271,7 +274,7 @@ impl ProjectView {
             editable: self.editable(),
             can_move_earlier: cards && self.can_move(-1),
             can_move_later: cards && self.can_move(1),
-            can_remove: cards && !self.selected_pictures().is_empty(),
+            can_remove: cards && !self.selected_cards().is_empty(),
             can_file: cards && !self.selected_cards().is_empty(),
             can_sort: cards && self.items_in_folder().len() > 1,
         }
@@ -906,6 +909,7 @@ impl ProjectView {
     }
 
     /// The selected pictures (not folders), in folder order.
+    #[cfg(test)]
     fn selected_pictures(&self) -> Vec<String> {
         self.project
             .children(&self.folder)
@@ -1211,23 +1215,29 @@ impl ProjectView {
             })
     }
 
-    /// ⌫ or the Remove button: asks first, unless "Don't ask again" was ticked.
+    /// ⌫ or the Remove button: asks first, unless "Don't ask again" was
+    /// ticked. Always asks for folders, which may hold many pictures.
     fn request_remove(&mut self) -> Result<Task<Message>, String> {
-        let keys = self.selected_pictures();
+        let keys = self.selected_cards();
         if !self.editable() || keys.is_empty() {
             return Ok(Task::none());
         }
-        if !self.ask_before_removing {
+        let folders: Vec<&String> = keys.iter().filter(|k| self.project.is_folder(k)).collect();
+        if !self.ask_before_removing && folders.is_empty() {
             return self.remove_now(keys);
         }
-        let folders = self
-            .selection
-            .iter()
-            .filter(|k| self.project.is_folder(k))
+        let inside = self
+            .project
+            .gallery
+            .items
+            .keys()
+            .filter(|k| folders.iter().any(|f| is_within(k, f)))
             .count();
         self.remove_dialog = Some(RemoveDialog {
+            what: self.describe(&keys),
+            folders: folders.len(),
+            inside,
             keys,
-            folders,
             dont_ask: false,
         });
         // Out of any text field, so Return and Esc reach the dialog.
@@ -1269,7 +1279,7 @@ impl ProjectView {
         }
         self.select_item(next);
         let saved = self.persist_if_editable();
-        removed.map_err(|e| format!("Couldn't remove a picture: {e}"))?;
+        removed.map_err(|e| format!("Couldn't remove it: {e}"))?;
         saved?;
         Ok(self.reveal_selection())
     }
@@ -1719,7 +1729,7 @@ impl ProjectView {
         if selected > 1 {
             counts.push_str(&format!(" · {selected} selected"));
         }
-        let can_remove = self.editable() && !self.selected_pictures().is_empty();
+        let can_remove = self.editable() && !self.selected_cards().is_empty();
         let toolbar = row![
             text(folder_label(&self.folder)).size(16),
             text(counts).size(12).style(text::secondary),
@@ -2271,31 +2281,40 @@ const RETURN: &str = if cfg!(target_os = "macos") {
 };
 
 fn remove_dialog(dialog: &RemoveDialog) -> Element<'_, Message> {
-    let title = match dialog.keys.len() {
-        1 => "Remove this picture?".to_string(),
-        n => format!("Remove {n} pictures?"),
-    };
     let mut body = column![
-        text(title).size(18),
+        text(format!("Remove {}?", dialog.what)).size(18),
         text(format!(
-            "They come out of the gallery, with their captions and descriptions. The \
-             files move to the hidden “{REMOVED_DIR}” folder in the project, so they \
-             can still be got back by hand."
+            "It comes out of the gallery, with captions and descriptions. The files \
+             move to the hidden “{REMOVED_DIR}” folder in the project, so they can \
+             still be got back by hand."
         ))
         .size(13),
     ]
     .spacing(12);
     if dialog.folders > 0 {
-        body = body.push(
-            text("Selected folders are kept.")
-                .size(13)
-                .style(text::secondary),
-        );
+        let them = if dialog.folders == 1 {
+            "The folder goes"
+        } else {
+            "The folders go"
+        };
+        let inside = match dialog.inside {
+            0 => "nothing in it".to_string(),
+            1 => "the 1 picture in it".to_string(),
+            n => format!("the {n} pictures in it"),
+        };
+        body = body.push(text(format!("{them} with {inside}, sub-folders included.")).size(13));
     }
-    let buttons = row![
+    // "Don't ask again" is about pictures: folders are always asked about.
+    let dont_ask: Element<'_, Message> = if dialog.folders == 0 {
         checkbox(dialog.dont_ask)
             .label("Don't ask again")
-            .on_toggle(Message::RemoveDontAsk),
+            .on_toggle(Message::RemoveDontAsk)
+            .into()
+    } else {
+        space::horizontal().width(0).into()
+    };
+    let buttons = row![
+        dont_ask,
         space::horizontal(),
         button("Cancel")
             .style(button::secondary)
@@ -3238,5 +3257,61 @@ mod tests {
         assert_eq!(clock(65.9), "1:05");
         assert_eq!(clock(3725.0), "1:02:05");
         assert_eq!(clock(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn removing_a_folder_asks_and_takes_its_pictures() {
+        use keyboard::key::Named;
+        use keyboard::{Key, Modifiers};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        let day = project.create_folder("", "Day 1").unwrap();
+        project.create_folder(&day, "Beach").unwrap();
+        for key in ["Day 1/b.jpg", "Day 1/Beach/c.jpg"] {
+            std::fs::write(project.path_of(key), b"").unwrap();
+            let (folder, name) = key.rsplit_once('/').unwrap();
+            project.add_item(folder, name, Item::default());
+        }
+        std::fs::write(root.join("z.jpg"), b"").unwrap();
+        project.add_item("", "z.jpg", Item::default());
+        let (mut view, _) = ProjectView::new(project);
+        // "Don't ask again" was ticked, for pictures.
+        view.ask_before_removing = false;
+        let send = |view: &mut ProjectView, m| {
+            let _ = view.update(m).unwrap();
+        };
+        let backspace = Message::Key(Key::Named(Named::Backspace), Modifiers::empty());
+
+        send(&mut view, Message::SelectItem("Day 1".into()));
+        send(&mut view, Message::PointerReleased);
+        assert!(view.menu_state().can_remove);
+        send(&mut view, backspace.clone());
+        // Asked anyway, saying what's inside.
+        let dialog = view.remove_dialog.as_ref().expect("asks about folders");
+        assert_eq!(dialog.what, "this folder");
+        assert_eq!((dialog.folders, dialog.inside), (1, 2));
+        send(&mut view, Message::RemoveConfirmed(true));
+
+        assert_eq!(view.project.children(""), ["a.jpg", "z.jpg"]);
+        assert!(
+            view.all_folders()
+                .iter()
+                .all(|f| !f.key.starts_with("Day 1"))
+        );
+        assert!(!view.project.gallery.items.contains_key("Day 1/Beach/c.jpg"));
+        assert!(root.join(REMOVED_DIR).join("Day 1/Beach/c.jpg").exists());
+        // On to the next card, and saved.
+        assert_eq!(view.item.as_deref(), Some("z.jpg"));
+        let (reopened, _) = Project::open(&root).unwrap();
+        assert_eq!(reopened.children(""), ["a.jpg", "z.jpg"]);
+
+        // A picture alone still goes without asking.
+        send(&mut view, backspace);
+        assert!(view.remove_dialog.is_none());
+        assert_eq!(view.project.children(""), ["a.jpg"]);
     }
 }

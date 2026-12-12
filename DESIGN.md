@@ -382,13 +382,16 @@ exiv2 to confirm compatibility with the blog script.
     Delete (also ⌘⌫, as in Finder) removes the selected pictures; ⇧⌘M
     opens the folder chooser (below).
   - Shortcuts only see keys no text field used, so typing is never hijacked.
-- Removing pictures: asks first, in an in-app dialog with “Don't ask
+- Removing pictures and folders: asks first, in an in-app dialog with “Don't ask
   again” (kept in the user's settings as `skipRemoveConfirmation`, and
   turned back on in Settings). The files move into the
   project's hidden `.removed/` folder (same relative path, " 2" added on a
   name clash) — reconcile skips dot-folders, so they stay out, but nothing
   is lost for good. gallery.json is saved at once, since the files moved.
-  Selected folders are never removed. `.removed/` is never cleaned up yet.
+  A folder goes with everything in it, sub-folders included (" 2" on a
+  name clash there too). Folders are always asked about, saying how many
+  pictures are inside, whatever “Don't ask again” says: that's only for
+  pictures. The root can't be removed. `.removed/` is never cleaned up yet.
 - Native menus (`app/menu.rs`, with `muda`): every item is a `Command`,
   and one function decides when each is available — the menu greys items
   out by it, and their keys check it too. On macOS the menu bar takes its
