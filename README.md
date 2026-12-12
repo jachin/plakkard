@@ -41,11 +41,18 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 - The Nix toolchain links libiconv from `/nix/store`; the script points the
   app at the system's copy and fails if anything else outside the system is
   linked, so the app runs on Macs without devbox.
-- **Signing:** ad hoc by default, which runs on the Mac that built it. For
-  other Macs, set `PLAKKARD_SIGN_IDENTITY="Developer ID Application: …"`
+- **Signing:** with your Apple Development certificate if the keychain has
+  one (free with an Apple ID: Xcode → Settings → Accounts), else ad hoc.
+  Either runs on the Mac that built it. The certificate matters for the
+  keychain: it remembers "Always Allow" for the Immich API key by the app's
+  signature, and an ad-hoc signature is new in every build, so each build
+  asks again. With the certificate it asks once. The first signing may ask
+  to let `codesign` use the certificate's key ("Always Allow").
+- For other Macs, set `PLAKKARD_SIGN_IDENTITY="Developer ID Application: …"`
   (hardened runtime, timestamped), then notarize the `.dmg` with
   `xcrun notarytool submit … --wait` and `xcrun stapler staple`. Otherwise
   Gatekeeper refuses the download, and people must right-click → Open.
+  `PLAKKARD_SIGN_IDENTITY=-` forces ad hoc.
 - Videos need nothing extra on macOS (AVFoundation); ffmpeg isn't bundled,
   and is only used, if installed, for formats macOS can't read.
 

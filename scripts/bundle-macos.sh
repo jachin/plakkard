@@ -11,8 +11,14 @@
 # - The devbox (Nix) toolchain links libiconv from /nix/store; the binary is
 #   pointed at the system's copy (the same Apple library) instead, and the
 #   script fails if anything else outside the system is linked.
-# - Signed ad hoc, which is enough on the Mac that built it. To hand it to
-#   others without Gatekeeper warnings, sign with a Developer ID
+# - Signed with your Apple Development certificate when the keychain has
+#   one (free with an Apple ID: Xcode → Settings → Accounts). That gives the
+#   app the same identity in every build, so the keychain remembers "Always
+#   Allow" for its Immich API key. Without one it's signed ad hoc, which
+#   runs on the Mac that built it, but each build is a new app to the
+#   keychain and asks again.
+# - PLAKKARD_SIGN_IDENTITY picks the certificate ("-" for ad hoc). To hand it
+#   to others without Gatekeeper warnings, sign with a Developer ID
 #   (PLAKKARD_SIGN_IDENTITY="Developer ID Application: …") and notarize it
 #   (xcrun notarytool submit target/bundle/Plakkard-<version>.dmg …).
 #
@@ -29,7 +35,21 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 BUILD=$(git rev-list --count HEAD 2>/dev/null || echo 0)
 OUT=target/bundle
 APP=$OUT/$NAME.app
-IDENTITY=${PLAKKARD_SIGN_IDENTITY:--}
+IDENTITY=${PLAKKARD_SIGN_IDENTITY:-}
+if [[ -z $IDENTITY ]]; then
+    # The first Apple Development certificate, by its fingerprint (names can
+    # repeat when a certificate is renewed).
+    IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null |
+        awk '/"Apple Development: /{print $2; exit}')
+    IDENTITY=${IDENTITY:--}
+fi
+# Only Developer ID builds go to Apple's timestamp server (notarization
+# needs it); it isn't wanted for a development certificate.
+timestamp=()
+if security find-identity -v -p codesigning 2>/dev/null | grep -F "$IDENTITY" |
+    grep -q '"Developer ID Application: '; then
+    timestamp=(--timestamp)
+fi
 
 export MACOSX_DEPLOYMENT_TARGET=$MIN_MACOS
 
@@ -102,7 +122,7 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 if [[ $IDENTITY == - ]]; then
     codesign --force --sign - "$APP"
 else
-    codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
+    codesign --force --options runtime ${timestamp[@]+"${timestamp[@]}"} --sign "$IDENTITY" "$APP"
 fi
 codesign --verify --strict "$APP"
 
@@ -114,9 +134,10 @@ ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
 hdiutil create -quiet -volname "$NAME $VERSION" -srcfolder "$stage" -format UDZO "$dmg"
 if [[ $IDENTITY != - ]]; then
-    codesign --sign "$IDENTITY" --timestamp "$dmg"
+    codesign --sign "$IDENTITY" ${timestamp[@]+"${timestamp[@]}"} "$dmg"
 fi
 
 echo
 echo "$APP  ($(lipo -archs "$exe"), macOS $MIN_MACOS+, version $VERSION build $BUILD)"
 echo "$dmg  ($(du -h "$dmg" | cut -f1))"
+echo "Signed by: $(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1 | grep . || echo "ad hoc")"
