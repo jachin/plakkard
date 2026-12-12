@@ -42,6 +42,7 @@ only as a source of assets via its REST API.
 | Immich API | Hand-written client on `reqwest` + `serde` | No official Rust SDK; we need ~10 endpoints. Types checked against Immich's OpenAPI spec. |
 | Async runtime | `tokio` | |
 | Secrets | `keyring` | Immich API key in the OS keychain |
+| Menu bar | `muda` (Tauri's) | macOS app menu bar; a menu bar in the window on Windows |
 | Zip | `zip` | |
 | JPEG Exif write | `little_exif` (to verify: `UserComment` charset prefix support) | Fallback: build the APP1 segment ourselves with `img-parts` |
 | XMP (sidecars, MP4 embed) | `xmp_toolkit` (Adobe XMP Toolkit bindings) | Builds C++ from source; supports MP4/MOV embedding |
@@ -285,12 +286,24 @@ exiv2 to confirm compatibility with the blog script.
     Delete (also ⌘⌫, as in Finder) removes the selected pictures.
   - Shortcuts only see keys no text field used, so typing is never hijacked.
 - Removing pictures: asks first, in an in-app dialog with “Don't ask
-  again” (kept in the user's settings as `skipRemoveConfirmation`; there's
-  no place in the app to turn it back on yet). The files move into the
+  again” (kept in the user's settings as `skipRemoveConfirmation`, and
+  turned back on in Settings). The files move into the
   project's hidden `.removed/` folder (same relative path, " 2" added on a
   name clash) — reconcile skips dot-folders, so they stay out, but nothing
   is lost for good. gallery.json is saved at once, since the files moved.
   Selected folders are never removed. `.removed/` is never cleaned up yet.
+- Native menus (`app/menu.rs`, with `muda`): every item is a `Command`,
+  and one function decides when each is available — the menu greys items
+  out by it, and their keys check it too. On macOS the menu bar takes its
+  ⌘-keys before the window does; on Windows the menu only shows them (muda
+  needs a hook in the event loop to take them, which Iced doesn't offer),
+  and the same keys reach the app as key presses, turned into the same
+  commands. Moving and removing have no menu shortcuts: ⌥←/→ and ⌫ also
+  edit text, and a menu shortcut would take them from the text fields.
+  Quit is our own item, not the system one, so it saves and releases the
+  lock first.
+- Settings is a pane in the main window (Iced's single-window
+  `application`; a separate window would need `iced::daemon`).
 - Iced has no built-in drag-and-drop reordering; Earlier/Later buttons and
   ⌥+arrows for now, drag reordering as a custom widget later.
 - Iced has no video player widget (the community one pulls in GStreamer).

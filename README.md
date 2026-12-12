@@ -41,6 +41,13 @@ Outside devbox, install an ffmpeg build with libx264 and zimg.
 | ⌫ or Delete | Remove the selected pictures (asks first, unless you ticked “Don't ask again”) | same, when not typing |
 | Esc | Leave a text field | same |
 
+App-wide: ⌘N new project, ⌘O open project, ⌘W close project, ⌘, Settings,
+⇧⌘I add from Immich, ⌘Q quit (saves first). Everything is also in the menu
+bar (in the window on Windows, where Settings is under File).
+
+**Settings** (⌘,): whether to ask before removing pictures, and the Immich
+connection.
+
 ## Immich setup
 
 - Each user creates an API key in Immich (Account Settings → API Keys) with

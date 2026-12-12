@@ -183,6 +183,23 @@ impl ProjectView {
         matches!(self.lock, LockState::Held(_))
     }
 
+    /// What the menu bar needs to know (see [`super::menu::enabled`]).
+    pub fn menu_state(&self) -> super::menu::State {
+        super::menu::State {
+            blocked: self.remove_dialog.is_some(),
+            project_open: true,
+            editable: self.editable(),
+            can_move_earlier: self.can_move(-1),
+            can_move_later: self.can_move(1),
+            can_remove: self.editable() && !self.selected_pictures().is_empty(),
+        }
+    }
+
+    /// The Settings pane's "Ask before removing pictures".
+    pub fn set_ask_before_removing(&mut self, ask: bool) {
+        self.ask_before_removing = ask;
+    }
+
     pub fn current_folder(&self) -> &str {
         &self.folder
     }

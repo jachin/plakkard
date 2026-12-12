@@ -3,6 +3,7 @@
 
 mod connection;
 mod icon;
+mod menu;
 mod picker;
 mod project_view;
 mod shortcuts;
@@ -11,7 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use iced::widget::{button, column, container, row, rule, scrollable, text, text_input};
+use iced::widget::{
+    button, checkbox, column, container, operation, row, rule, scrollable, text, text_input,
+};
 use iced::{Element, Length, Subscription, Task, Theme};
 
 use crate::immich::Asset;
@@ -19,8 +22,10 @@ use crate::import::{self, Imported};
 use crate::project::{Project, lock};
 use crate::settings::Settings;
 use connection::{Connected, ConnectionView};
+use menu::Command;
 use picker::PickerView;
 use project_view::ProjectView;
+use shortcuts::Shortcuts;
 
 const WINDOW_SIZE: iced::Size = iced::Size::new(1200.0, 760.0);
 
@@ -32,7 +37,7 @@ const IMPORT_CONCURRENCY: usize = 3;
 const REOPEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn run() -> iced::Result {
-    iced::application(App::new, App::update, App::view)
+    iced::application(App::new, App::update_and_sync_menu, App::view)
         .title(App::title)
         .subscription(App::subscription)
         .theme(|_: &App| Theme::Light)
@@ -66,6 +71,7 @@ enum Screen {
 enum Overlay {
     Connection(ConnectionView),
     Picker(Box<PickerView>),
+    Settings { ask_before_removing: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -78,8 +84,15 @@ enum Message {
     ShowConnection,
     CloseOverlay,
     SavedConnection(Result<Connected, String>),
-    /// Sent once at startup, when the event loop is running.
-    SetDockIcon,
+    /// Sent once at startup, when the event loop is running: sets the Dock
+    /// icon and puts up the menu bar.
+    Started,
+    /// Windows: the window to put the menu bar in (see [`menu::install`]).
+    AttachMenu(isize),
+    /// A menu item, or its shortcut.
+    Menu(Command),
+    /// The Settings pane's "Ask before removing pictures".
+    AskBeforeRemoving(bool),
     /// The user closed the window.
     CloseRequested,
     /// A key press that no widget used (shortcuts).
@@ -115,7 +128,7 @@ impl App {
                 })
             })
             .unwrap_or_else(Task::none);
-        let task = Task::batch([Task::done(Message::SetDockIcon), task, reopen]);
+        let task = Task::batch([Task::done(Message::Started), task, reopen]);
         let app = Self {
             settings,
             immich: None,
@@ -153,7 +166,61 @@ impl App {
                 .map(|_| Message::Project(project_view::Message::Tick)),
             Screen::Welcome { .. } => Subscription::none(),
         };
-        Subscription::batch([close, resize, keys, heartbeat])
+        let menu = menu::events().map(Message::Menu);
+        Subscription::batch([close, resize, keys, heartbeat, menu])
+    }
+
+    fn update_and_sync_menu(&mut self, message: Message) -> Task<Message> {
+        let task = self.update(message);
+        menu::sync(self.menu_state());
+        task
+    }
+
+    fn menu_state(&self) -> menu::State {
+        let state = match &self.screen {
+            Screen::Project(view) => view.menu_state(),
+            Screen::Welcome { .. } => menu::State::default(),
+        };
+        menu::State {
+            blocked: state.blocked || self.overlay.is_some(),
+            ..state
+        }
+    }
+
+    fn command(&mut self, command: Command) -> Task<Message> {
+        use project_view::{Message as P, Shortcut, Tab};
+        if !menu::enabled(command, &self.menu_state()) {
+            return Task::none();
+        }
+        match command {
+            Command::Settings => {
+                self.overlay = Some(Overlay::Settings {
+                    ask_before_removing: !Settings::load().skip_remove_confirmation,
+                });
+                Task::none()
+            }
+            Command::Quit => self.update(Message::CloseRequested),
+            Command::NewProject => {
+                if matches!(self.screen, Screen::Project(_)) {
+                    let _ = self.update_project(P::Close);
+                }
+                if !matches!(self.screen, Screen::Welcome { .. }) {
+                    return Task::none(); // couldn't save; the error says so
+                }
+                operation::focus(new_title_id())
+            }
+            Command::OpenProject => self.update(Message::OpenProject),
+            Command::CloseProject => self.update_project(P::Close),
+            Command::ImmichConnection => self.update(Message::ShowConnection),
+            Command::AddFromImmich => self.update_project(P::AddFromImmich),
+            Command::Organize => self.update_project(P::Shortcut(Shortcut::Tab(Tab::Organize))),
+            Command::Captions => self.update_project(P::Shortcut(Shortcut::Tab(Tab::Captions))),
+            Command::EditCaption => self.update_project(P::Shortcut(Shortcut::Caption)),
+            Command::EditDescription => self.update_project(P::Shortcut(Shortcut::Description)),
+            Command::MoveEarlier => self.update_project(P::MoveSelected(-1)),
+            Command::MoveLater => self.update_project(P::MoveSelected(1)),
+            Command::Remove => self.update_project(P::Remove),
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -161,6 +228,11 @@ impl App {
             Message::DismissError => {
                 self.error = None;
                 self.close_anyway = false;
+            }
+            Message::Key(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), _)
+                if matches!(self.overlay, Some(Overlay::Settings { .. })) =>
+            {
+                self.overlay = None;
             }
             Message::Key(key, modifiers) => {
                 // Shortcuts belong to the project screen, not to an open dialog.
@@ -198,7 +270,30 @@ impl App {
                 };
                 return iced::exit();
             }
-            Message::SetDockIcon => icon::set_dock_icon(),
+            Message::Started => {
+                icon::set_dock_icon();
+                return menu::install(Message::AttachMenu);
+            }
+            Message::AttachMenu(window) => menu::attach(window),
+            Message::Menu(command) => return self.command(command),
+            Message::AskBeforeRemoving(ask) => {
+                match Settings::update(|s| s.skip_remove_confirmation = !ask) {
+                    Ok(saved) => self.settings = saved,
+                    Err(e) => {
+                        self.error = Some(format!("Couldn't save the setting: {e}"));
+                        return Task::none();
+                    }
+                }
+                if let Some(Overlay::Settings {
+                    ask_before_removing,
+                }) = &mut self.overlay
+                {
+                    *ask_before_removing = ask;
+                }
+                if let Screen::Project(view) = &mut self.screen {
+                    view.set_ask_before_removing(ask);
+                }
+            }
 
             Message::NewTitleChanged(t) => {
                 if let Screen::Welcome { new_title } = &mut self.screen {
@@ -244,10 +339,22 @@ impl App {
                     Message::OpenLocationPicked,
                 );
             }
-            Message::OpenLocationPicked(Some(path)) => match Project::open(&path) {
-                Ok((project, _report)) => return self.show_project(project),
-                Err(e) => self.error = Some(e.to_string()),
-            },
+            Message::OpenLocationPicked(Some(path)) => {
+                if let Screen::Project(view) = &mut self.screen {
+                    if view.project().root == path {
+                        return Task::none(); // already open
+                    }
+                    // Opening another project closes this one.
+                    if let Err(e) = view.save_if_dirty() {
+                        self.error = Some(format!("Couldn't save before opening another: {e}"));
+                        return Task::none();
+                    }
+                }
+                match Project::open(&path) {
+                    Ok((project, _report)) => return self.show_project(project),
+                    Err(e) => self.error = Some(e.to_string()),
+                }
+            }
             Message::CreateLocationPicked(None) | Message::OpenLocationPicked(None) => {}
 
             Message::ReopenChecked(path, result) => {
@@ -451,11 +558,18 @@ impl App {
             .center_x(Length::Fill)
             .into(),
             Some(Overlay::Picker(v)) => v.view().map(Message::Picker),
+            Some(Overlay::Settings {
+                ask_before_removing,
+            }) => settings_pane(*ask_before_removing, self.immich.as_ref()),
             None => match &self.screen {
                 Screen::Welcome { new_title } => welcome(new_title, self.immich.as_ref()),
                 Screen::Project(v) => v.view(self.immich.is_some()).map(Message::Project),
             },
         };
+        // App-wide ⌘-keys, before text fields can type them. (On macOS the
+        // menu bar takes them first; this is for Windows.)
+        let body: Element<'_, Message> =
+            Shortcuts::new(body, |key, m| menu::shortcut(key, m).map(Message::Menu)).into();
         match &self.error {
             None => body,
             Some(e) => column![
@@ -494,6 +608,7 @@ fn welcome<'a>(new_title: &'a str, immich: Option<&'a Connected>) -> Element<'a,
             text("New project").size(18),
             row![
                 text_input("Gallery title", new_title)
+                    .id(new_title_id())
                     .on_input(Message::NewTitleChanged)
                     .on_submit_maybe(can_create.then_some(Message::CreateProject))
                     .width(320),
@@ -514,6 +629,49 @@ fn welcome<'a>(new_title: &'a str, immich: Option<&'a Connected>) -> Element<'a,
         .max_width(560),
     )
     .center(Length::Fill)
+    .into()
+}
+
+fn new_title_id() -> iced::widget::Id {
+    iced::widget::Id::new("new-title")
+}
+
+fn settings_pane(ask_before_removing: bool, immich: Option<&Connected>) -> Element<'_, Message> {
+    let connection = match immich {
+        Some(c) => c.describe(),
+        None => "Not connected to Immich.".into(),
+    };
+    container(
+        column![
+            text("Settings").size(24),
+            text("Removing pictures").size(16),
+            checkbox(ask_before_removing)
+                .label("Ask before removing pictures")
+                .on_toggle(Message::AskBeforeRemoving),
+            text(format!(
+                "Removed pictures are moved to the hidden “{}” folder inside the project, \
+                 not deleted.",
+                crate::project::REMOVED_DIR
+            ))
+            .size(12),
+            rule::horizontal(1),
+            text("Immich").size(16),
+            row![
+                text(connection).size(13).width(Length::Fill),
+                button("Immich connection…")
+                    .style(button::secondary)
+                    .on_press(Message::ShowConnection),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+            rule::horizontal(1),
+            button("Done").on_press(Message::CloseOverlay),
+        ]
+        .spacing(14)
+        .max_width(560),
+    )
+    .padding(24)
+    .center_x(Length::Fill)
     .into()
 }
 
