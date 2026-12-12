@@ -25,7 +25,8 @@ pub struct Licenses {
     /// License texts, each stored once; files refer to them by index.
     pub texts: Vec<String>,
     /// Packages in Cargo.lock that aren't in the app ("name version"):
-    /// dev-only, or for other platforms.
+    /// dev-only, or for other platforms. Only the test needs it.
+    #[cfg(test)]
     pub excluded: Vec<String>,
 }
 
@@ -100,8 +101,7 @@ pub fn view(about: &About) -> Element<'_, Message> {
                 all.packages.len()
             ))
             .size(13),
-            text_input("Filter by name or license", &about.filter)
-                .on_input(Message::AboutFilter),
+            text_input("Filter by name or license", &about.filter).on_input(Message::AboutFilter),
             scrollable(column(rows).spacing(2).padding([0, 12]))
                 .height(Length::Fill)
                 .width(Length::Fill),
@@ -134,11 +134,7 @@ fn package_row<'a>(
         ]
         .spacing(8),
     )
-    .style(if open {
-        button::primary
-    } else {
-        button::text
-    })
+    .style(if open { button::primary } else { button::text })
     .width(Length::Fill)
     .on_press(Message::AboutToggle(i));
     if !open {
@@ -151,14 +147,10 @@ fn package_row<'a>(
     for file in &p.files {
         details = details.push(text(&file.name).size(12));
         details = details.push(
-            container(
-                text(&all.texts[file.text])
-                    .size(11)
-                    .font(Font::MONOSPACE),
-            )
-            .padding(8)
-            .width(Length::Fill)
-            .style(container::bordered_box),
+            container(text(&all.texts[file.text]).size(11).font(Font::MONOSPACE))
+                .padding(8)
+                .width(Length::Fill)
+                .style(container::bordered_box),
         );
     }
     column![summary, container(details).padding([6, 8])].into()
@@ -189,7 +181,11 @@ mod tests {
         }
         let all = licenses();
         let mut known: BTreeSet<String> = all.excluded.iter().cloned().collect();
-        known.extend(all.packages.iter().map(|p| format!("{} {}", p.name, p.version)));
+        known.extend(
+            all.packages
+                .iter()
+                .map(|p| format!("{} {}", p.name, p.version)),
+        );
         let new: Vec<_> = locked.difference(&known).collect();
         let gone: Vec<_> = known.difference(&locked).collect();
         assert!(

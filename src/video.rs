@@ -18,8 +18,8 @@ use tokio::process::Command;
 #[derive(Debug, thiserror::Error)]
 pub enum VideoError {
     #[error(
-        "{0} wasn't found. Install ffmpeg (with ffprobe), or run the app from the project's \
-         devbox environment."
+        "{0} wasn't found. Install ffmpeg (with ffprobe), e.g. `brew install ffmpeg` on a \
+         Mac, or run the app from the project's devbox environment."
     )]
     ToolMissing(&'static str),
     #[error("the video has no video stream")]
@@ -40,24 +40,42 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Looks for ffmpeg and ffprobe on `PATH`.
+    /// Looks for ffmpeg and ffprobe; see [`search_dirs`].
     pub fn find() -> Result<Self, VideoError> {
+        let dirs = search_dirs();
         Ok(Self {
-            ffmpeg: find_on_path("ffmpeg").ok_or(VideoError::ToolMissing("ffmpeg"))?,
-            ffprobe: find_on_path("ffprobe").ok_or(VideoError::ToolMissing("ffprobe"))?,
+            ffmpeg: find_in(&dirs, "ffmpeg").ok_or(VideoError::ToolMissing("ffmpeg"))?,
+            ffprobe: find_in(&dirs, "ffprobe").ok_or(VideoError::ToolMissing("ffprobe"))?,
         })
     }
 }
 
-fn find_on_path(name: &str) -> Option<PathBuf> {
+/// Where to look for ffmpeg: next to the app's own executable (so one can be
+/// put inside the app), then `PATH`, then (on macOS) where Homebrew and
+/// MacPorts install it. An app opened from the Finder gets only a minimal
+/// `PATH` (/usr/bin:/bin:…), without the shell's additions.
+fn search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .into_iter()
+        .collect();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    if cfg!(target_os = "macos") {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
+    }
+    dirs
+}
+
+fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     let exe = if cfg!(windows) {
         format!("{name}.exe")
     } else {
         name.to_string()
     };
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(&exe))
-        .find(|p| p.is_file())
+    dirs.iter().map(|dir| dir.join(&exe)).find(|p| p.is_file())
 }
 
 /// What ffprobe tells us about a video.

@@ -16,12 +16,35 @@ devbox run run      # build and launch the app
 devbox run test     # unit tests
 devbox run check    # fmt, clippy, tests
 devbox run icons    # regenerate icon.png/.icns/.ico from assets/icon.svg
+devbox run licenses # regenerate assets/licenses.json after changing dependencies
+devbox run bundle   # build target/bundle/Plakkard.app and Plakkard-<version>.dmg
 ```
 
 Or `devbox shell` and use `cargo` directly.
 
-Video import runs `ffmpeg` and `ffprobe` from `PATH` (devbox provides them).
-Outside devbox, install an ffmpeg build with libx264 and zimg.
+Video import runs `ffmpeg` and `ffprobe` (devbox provides them). The app
+looks next to its own executable, on `PATH`, and on macOS in Homebrew's and
+MacPorts' folders, so an app opened from the Finder finds `brew install
+ffmpeg`. Otherwise install an ffmpeg build with libx264 and zimg.
+
+### macOS app bundle
+
+`devbox run bundle` makes a release `Plakkard.app` (bundle id
+`app.plakkard.Plakkard`, version from `Cargo.toml`, build number = commit
+count) and a `.dmg` with an Applications link, in `target/bundle/`.
+
+- **macOS 14 or later.** The devbox Rust standard library is built for 14.
+- **Apple Silicon only**, unless the `x86_64-apple-darwin` Rust target is
+  installed (e.g. a rustup toolchain), in which case it's universal.
+- The Nix toolchain links libiconv from `/nix/store`; the script points the
+  app at the system's copy and fails if anything else outside the system is
+  linked, so the app runs on Macs without devbox.
+- **Signing:** ad hoc by default, which runs on the Mac that built it. For
+  other Macs, set `PLAKKARD_SIGN_IDENTITY="Developer ID Application: …"`
+  (hardened runtime, timestamped), then notarize the `.dmg` with
+  `xcrun notarytool submit … --wait` and `xcrun stapler staple`. Otherwise
+  Gatekeeper refuses the download, and people must right-click → Open.
+- ffmpeg isn't bundled (see above).
 
 ## Keyboard shortcuts
 
@@ -47,8 +70,13 @@ App-wide: ⌘N new project, ⌘O open project, ⌘W close project, ⌘, Settings
 ⌘Q quit (saves first). Everything is also in the menu
 bar (in the window on Windows, where Settings is under File).
 
-**Settings** (⌘,): whether to ask before removing pictures, and the Immich
-connection.
+**Settings** (⌘,): whether to ask before removing pictures, the Immich
+connection, and the version.
+
+**About Plakkard** (in the app menu; Help on Windows; or from Settings): the
+version (with its git commit) and every open-source package in the app, with
+its license text. The list comes from `assets/licenses.json`; a test fails
+when it's out of date with `Cargo.lock` (`devbox run licenses`).
 
 ## Immich setup
 

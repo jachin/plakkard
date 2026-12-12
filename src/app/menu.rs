@@ -429,7 +429,9 @@ mod tests {
             ..open
         };
         for c in Command::ALL {
-            assert_eq!(enabled(c, &blocked), c == Command::Quit, "{c:?}");
+            // About opens from Settings, which is a pane of its own.
+            let always = matches!(c, Command::Quit | Command::About);
+            assert_eq!(enabled(c, &blocked), always, "{c:?}");
         }
 
         let welcome = State::default();

@@ -47,7 +47,16 @@ only as a source of assets via its REST API.
 | JPEG Exif write | `little_exif` (to verify: `UserComment` charset prefix support) | Fallback: build the APP1 segment ourselves with `img-parts` |
 | XMP (sidecars, MP4 embed) | `xmp_toolkit` (Adobe XMP Toolkit bindings) | Builds C++ from source; supports MP4/MOV embedding |
 | Image decode/encode | `image` (JPEG only: rotation fix-ups, thumbnails) | Format conversion is done by Immich, see *Converting photos* |
-| Video | `ffmpeg` binary, invoked as a subprocess | Located on `PATH` or a configured path; bundling later |
+| Video | `ffmpeg` binary, invoked as a subprocess | Found next to the executable, on `PATH`, or in Homebrew/MacPorts folders on macOS (a Finder-launched app has a minimal `PATH`); bundling later |
+
+Licenses: `scripts/licenses.py` reads `cargo metadata` for the macOS and
+Windows targets and writes `assets/licenses.json` — each crate linked into
+the app (not dev-only ones), its SPDX expression, and the license files it
+ships, with identical texts stored once. Crates without a license file get
+the standard text of the license they declare (MIT preferred where offered,
+with their authors as the copyright line) from `scripts/license-texts/`. The
+About pane shows it; a test checks it against `Cargo.lock`. `build.rs`
+stamps the git commit into the version shown in Settings and About.
 
 ## Project layout
 
