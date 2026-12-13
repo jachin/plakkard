@@ -124,7 +124,7 @@ fn mp4_taken_at(path: &Path) -> io::Result<Option<DateTime<FixedOffset>>> {
 }
 
 /// The child boxes of `data` as (type, body).
-fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(crate) fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         if data.len() < 8 {
             return None;
@@ -142,7 +142,7 @@ fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
 
 /// `©day` in `moov/udta`, as QuickTime text or in an iTunes-style item list
 /// (`udta/meta/ilst`).
-fn find_day(moov: &[u8]) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn find_day(moov: &[u8]) -> Option<DateTime<FixedOffset>> {
     const DAY: &[u8] = b"\xa9day";
     let udta = boxes(moov).find(|(t, _)| *t == b"udta")?.1;
     for (kind, body) in boxes(udta) {
@@ -173,7 +173,7 @@ fn find_day(moov: &[u8]) -> Option<DateTime<FixedOffset>> {
     None
 }
 
-fn parse_date(text: &[u8]) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn parse_date(text: &[u8]) -> Option<DateTime<FixedOffset>> {
     let text = std::str::from_utf8(text)
         .ok()?
         .trim_end_matches('\0')
@@ -189,7 +189,7 @@ fn parse_date(text: &[u8]) -> Option<DateTime<FixedOffset>> {
 }
 
 /// The movie header's creation time (seconds since 1904, UTC). Zero means unset.
-fn mvhd_time(moov: &[u8]) -> Option<DateTime<FixedOffset>> {
+pub(crate) fn mvhd_time(moov: &[u8]) -> Option<DateTime<FixedOffset>> {
     let mvhd = boxes(moov).find(|(t, _)| *t == b"mvhd")?.1;
     let secs = match mvhd.first()? {
         1 => u64::from_be_bytes(mvhd.get(4..12)?.try_into().ok()?),

@@ -9,6 +9,7 @@ mod menu;
 mod picker;
 mod project_view;
 mod shortcuts;
+mod taskbar;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

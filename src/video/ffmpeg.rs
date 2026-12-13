@@ -35,12 +35,12 @@ impl Tools {
         })
     }
 
-    #[cfg(all(test, target_os = "macos"))] // for the AVFoundation tests' clips
+    #[cfg(all(test, any(target_os = "macos", windows)))] // for the system conversions' test clips
     pub fn ffmpeg(&self) -> &Path {
         &self.ffmpeg
     }
 
-    #[cfg(all(test, target_os = "macos"))] // for the AVFoundation tests' clips
+    #[cfg(all(test, any(target_os = "macos", windows)))] // for the system conversions' test clips
     pub fn ffprobe(&self) -> &Path {
         &self.ffprobe
     }

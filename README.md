@@ -54,12 +54,13 @@ If PowerShell refuses to run scripts, allow local ones once with
 `cargo run` (a debug build) keeps a console window for the app's output; a
 release build is a windowed app without one.
 
-Videos: on macOS, the system's AVFoundation converts them; ffmpeg is only
-needed for the odd format macOS can't read (MKV, WebM, AVI…). On Windows and
+Videos: the system converts them, with AVFoundation on macOS and Media
+Foundation on Windows ([docs/windows-video.md](docs/windows-video.md)).
+ffmpeg is only needed for the odd format the system can't read (MKV, WebM,
+AVI…) and, on Windows, for HDR video, which Windows doesn't tone-map. On
 Linux, video import needs `ffmpeg` and `ffprobe` (an ffmpeg build with
 libx264 and zimg; devbox provides one). The app looks next to its own
 executable, on `PATH`, and on macOS in Homebrew's and MacPorts' folders.
-Built-in options for Windows: [docs/windows-video.md](docs/windows-video.md).
 
 ### macOS app bundle
 
@@ -95,7 +96,10 @@ in its Properties, C runtime linked in, so it needs nothing installed) and
 `target\bundle\Plakkard-<version>-windows-x64.zip` to unzip anywhere. An
 ARM64 zip too when the `aarch64-pc-windows-msvc` Rust target is installed.
 
-- **ffmpeg** isn't in the zip unless asked for: `.\scripts\dev.ps1 bundle
+- Videos are converted and played with Windows' Media Foundation (HEVC
+  needs the HEVC Video Extension, preinstalled on many PCs). **ffmpeg** is
+  for HDR video and formats Windows can't read, and isn't in the zip unless
+  asked for: `.\scripts\dev.ps1 bundle
   -Ffmpeg path` copies the `ffmpeg.exe` and `ffprobe.exe` on `PATH` (or
   `-Ffmpeg <folder>`) next to `plakkard.exe`, where the app finds them, with
   ffmpeg's license. Gyan's full build is GPL (libx264), so a zip with it is
@@ -171,8 +175,8 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [ ] Drag-and-drop reordering
 - [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)
 - [x] Windows build: menu bar in the window, Ctrl shortcuts, icon in the .exe, zip bundle, CI
-- [ ] Windows: built-in conversion (see docs/windows-video.md)
-- [ ] Windows: play videos in the Captions tab (opens the system's player for now)
+- [x] Windows: video conversion, thumbnails and playback with Media Foundation (ffmpeg for HDR)
+- [x] Windows: import progress on the taskbar button
 - [ ] Windows: installer with a Start menu entry (the zip is portable)
 - [ ] Per-file progress for long video conversions
 - [ ] Remove an item from the gallery

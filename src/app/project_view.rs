@@ -352,6 +352,7 @@ impl ProjectView {
             skipped,
             failures: Vec::new(),
         });
+        super::taskbar::progress(0, total);
     }
 
     /// Records one finished import. When the last one finishes, saves and
@@ -373,6 +374,7 @@ impl ProjectView {
             Err(e) => progress.failures.push((name, e)),
         }
         if progress.done < progress.total {
+            super::taskbar::progress(progress.done, progress.total);
             return None;
         }
         self.finish_import()
@@ -382,6 +384,7 @@ impl ProjectView {
     /// returning a summary if there's anything to report.
     pub fn finish_import(&mut self) -> Option<String> {
         let progress = self.importing.take()?;
+        super::taskbar::clear();
         let mut summary = Vec::new();
         if let Err(e) = self.autosave() {
             summary.push(format!("Saving the gallery failed: {e}"));
@@ -1907,7 +1910,7 @@ impl ProjectView {
 
     /// Space / the Play button.
     fn play_pause(&mut self) -> Result<(), String> {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", windows)) {
             return self.update(Message::OpenVideo).map(|_| ());
         }
         if let Some(video) = self.load_video()? {
@@ -1952,7 +1955,7 @@ impl ProjectView {
             .into(),
             None => self.picture(key, f32::INFINITY, Size::Preview),
         };
-        let controls: Element<'_, Message> = if cfg!(target_os = "macos") {
+        let controls: Element<'_, Message> = if cfg!(any(target_os = "macos", windows)) {
             let playing = video.is_some_and(|v| v.player.is_playing());
             let position = video.map_or(0.0, |v| v.player.position());
             let duration = video.and_then(|v| v.player.duration());
