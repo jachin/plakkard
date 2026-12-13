@@ -352,7 +352,6 @@ mod native {
     /// which owns the window (the app's `update` does).
     #[cfg(target_os = "windows")]
     pub fn attach(hwnd: isize) {
-        super::super::taskbar::set_window(hwnd);
         match build() {
             // SAFETY: `hwnd` is our window's, just handed back by Iced.
             Ok((menu, items)) => match unsafe { menu.init_for_hwnd(hwnd) } {

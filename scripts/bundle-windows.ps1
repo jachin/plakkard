@@ -1,7 +1,13 @@
-# Builds Plakkard for Windows and a zip to hand out, in target\bundle\:
+# Builds Plakkard for Windows, a zip and an installer to hand out, in
+# target\bundle\:
 #
 #   .\scripts\dev.ps1 bundle            (or run this script directly)
 #
+# - Plakkard-<version>-windows-<arch>.zip: unzip and run, anywhere.
+# - Plakkard-<version>-windows-<arch>-setup.exe: installs per user (no admin
+#   rights), with a Start menu entry and an uninstaller; see
+#   scripts\plakkard.iss. Needs Inno Setup 6 (winget install
+#   JRSoftware.InnoSetup); skipped with a warning without it.
 # - Release build for x64 (and ARM64 too when that Rust target is installed:
 #   rustup target add aarch64-pc-windows-msvc). Windows 10 and 11.
 # - plakkard.exe carries its icon and version (build.rs). The MSVC runtime is
@@ -11,7 +17,8 @@
 #   (a GPL build with libx264, such as winget's Gyan.FFmpeg, makes the zip
 #   GPL-bound to hand out). Without it, people install ffmpeg themselves.
 # - Signing: set PLAKKARD_SIGN_CERT to a code-signing certificate's
-#   thumbprint (in the CurrentUser\My store) to sign with signtool. Unsigned
+#   thumbprint (in the CurrentUser\My store) to sign with signtool (the
+#   app, the installer and its uninstaller). Unsigned
 #   builds run, but SmartScreen warns on other PCs ("More info" -> "Run
 #   anyway").
 
@@ -58,7 +65,16 @@ if ($Ffmpeg) {
     }
 }
 
-$zips = @()
+# Inno Setup's compiler: on PATH, or where its installer puts it (per user
+# or for everyone).
+$iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+if (-not $iscc) {
+    $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+        "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+        "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
+$made = @()
 foreach ($t in $targets) {
     Write-Host "Building for $t..."
     Invoke-Native cargo @('build', '--release', '--locked', '--target', $t)
@@ -87,13 +103,25 @@ foreach ($t in $targets) {
     $zip = "$stage.zip"
     if (Test-Path $zip) { Remove-Item -Force $zip }
     Compress-Archive -Path $stage -DestinationPath $zip
-    $zips += $zip
+    $made += $zip
+
+    if ($iscc) {
+        $iss = @("/DAppVersion=$version", "/DArch=$arch", "/DSourceDir=$((Resolve-Path $stage).Path)",
+            "/DOutputDir=$((Resolve-Path $out).Path)", '/Q')
+        if ($env:PLAKKARD_SIGN_CERT) {
+            $iss += '/DSign', ("/Ssign=signtool sign /sha1 $env:PLAKKARD_SIGN_CERT /fd SHA256 " +
+                '/tr http://timestamp.digicert.com /td SHA256 $f')
+        }
+        Invoke-Native $iscc ($iss + 'scripts\plakkard.iss')
+        $made += Join-Path $out "$name-$version-windows-$arch-setup.exe"
+    }
 }
 
 Write-Host ''
-foreach ($zip in $zips) {
-    $size = '{0:N1} MB' -f ((Get-Item $zip).Length / 1MB)
-    Write-Host "$zip  ($size, version $version)"
+foreach ($file in $made) {
+    $size = '{0:N1} MB' -f ((Get-Item $file).Length / 1MB)
+    Write-Host "$file  ($size, version $version)"
 }
+if (-not $iscc) { Write-Warning 'Inno Setup not found: no installer (winget install JRSoftware.InnoSetup)' }
 if ($env:PLAKKARD_SIGN_CERT) { Write-Host "Signed with $env:PLAKKARD_SIGN_CERT" } else { Write-Host 'Not signed' }
 if (-not $Ffmpeg) { Write-Host 'Without ffmpeg: video import needs ffmpeg installed (-Ffmpeg path to include it)' }

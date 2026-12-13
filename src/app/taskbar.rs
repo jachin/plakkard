@@ -61,6 +61,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    pub fn set_window(_: isize) {}
     pub fn progress(_: usize, _: usize) {}
     pub fn clear() {}
 }

@@ -32,6 +32,7 @@ winget install -e --id Rustlang.Rustup
 winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 winget install -e --id Git.Git
 winget install -e --id Gyan.FFmpeg
+winget install -e --id JRSoftware.InnoSetup   # for the installer
 ```
 
 Rust's MSVC toolchain needs the Build Tools' C++ linker and Windows SDK
@@ -45,7 +46,7 @@ scripts do:
 .\scripts\dev.ps1 test      # unit tests
 .\scripts\dev.ps1 check     # fmt, clippy, tests
 .\scripts\dev.ps1 licenses  # regenerate assets\licenses.json (needs Python 3.11+)
-.\scripts\dev.ps1 bundle    # build target\bundle\Plakkard-<version>-windows-x64.zip
+.\scripts\dev.ps1 bundle    # build target\bundle\Plakkard-<version>-windows-x64.zip and -setup.exe
 ```
 
 If PowerShell refuses to run scripts, allow local ones once with
@@ -92,20 +93,32 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 ### Windows build
 
 `.\scripts\dev.ps1 bundle` makes a release `plakkard.exe` (icon and version
-in its Properties, C runtime linked in, so it needs nothing installed) and
-`target\bundle\Plakkard-<version>-windows-x64.zip` to unzip anywhere. An
-ARM64 zip too when the `aarch64-pc-windows-msvc` Rust target is installed.
+in its Properties, C runtime linked in, so it needs nothing installed), and
+in `target\bundle\`:
+
+- `Plakkard-<version>-windows-x64-setup.exe`, the installer
+  ([scripts/plakkard.iss](scripts/plakkard.iss), built with Inno Setup when
+  it's installed). It installs for the current user without admin rights
+  (or for everyone, if chosen), adds Plakkard to the Start menu and an
+  uninstaller to Settings → Apps. Run over an older version it updates it,
+  closing a running Plakkard first (which saves) and reopening it after.
+  Uninstalling leaves settings, the Immich key and galleries alone. For
+  scripted installs: `/VERYSILENT /CURRENTUSER`.
+- `Plakkard-<version>-windows-x64.zip`, to unzip and run anywhere.
+
+ARM64 ones too when the `aarch64-pc-windows-msvc` Rust target is installed.
 
 - Videos are converted and played with Windows' Media Foundation (HEVC
   needs the HEVC Video Extension, preinstalled on many PCs). **ffmpeg** is
-  for HDR video and formats Windows can't read, and isn't in the zip unless
-  asked for: `.\scripts\dev.ps1 bundle
+  for HDR video and formats Windows can't read, and isn't in the zip or
+  installer unless asked for: `.\scripts\dev.ps1 bundle
   -Ffmpeg path` copies the `ffmpeg.exe` and `ffprobe.exe` on `PATH` (or
   `-Ffmpeg <folder>`) next to `plakkard.exe`, where the app finds them, with
-  ffmpeg's license. Gyan's full build is GPL (libx264), so a zip with it is
-  GPL-bound to hand out.
+  ffmpeg's license. Gyan's full build is GPL (libx264), so a zip or
+  installer with it is GPL-bound to hand out.
 - **Signing:** set `PLAKKARD_SIGN_CERT` to a code-signing certificate's
-  thumbprint (CurrentUser\My) to sign with `signtool`. Unsigned builds run,
+  thumbprint (CurrentUser\My) to sign the app, installer and uninstaller
+  with `signtool`. Unsigned builds run,
   but SmartScreen warns on other PCs ("More info" → "Run anyway").
 - The Immich API key goes in Windows Credential Manager (under "plakkard"),
   settings in `%APPDATA%\Plakkard\config\settings.json`.
@@ -177,6 +190,6 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Windows build: menu bar in the window, Ctrl shortcuts, icon in the .exe, zip bundle, CI
 - [x] Windows: video conversion, thumbnails and playback with Media Foundation (ffmpeg for HDR)
 - [x] Windows: import progress on the taskbar button
-- [ ] Windows: installer with a Start menu entry (the zip is portable)
+- [x] Windows: installer (Inno Setup): per user, Start menu, updates and uninstalls cleanly
 - [ ] Per-file progress for long video conversions
 - [ ] Remove an item from the gallery

@@ -1,5 +1,6 @@
 # Builds, checks and bundles Plakkard on Windows: the same steps as
-# scripts\dev.ps1 check and bundle. The zip is kept as a build artifact.
+# scripts\dev.ps1 check and bundle. The zip and installer are kept as build
+# artifacts.
 name: Windows
 
 on:
@@ -28,6 +29,9 @@ jobs:
           choco install ffmpeg-full --no-progress -y
           ffmpeg -version | Select-Object -First 1
 
+      - name: Inno Setup (for the installer)
+        run: choco install innosetup --no-progress -y
+
       - name: Check (fmt, clippy, tests)
         run: .\scripts\dev.ps1 check
 
@@ -37,4 +41,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: plakkard-windows-x64
-          path: target/bundle/*.zip
+          path: |
+            target/bundle/*.zip
+            target/bundle/*-setup.exe

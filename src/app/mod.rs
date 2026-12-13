@@ -8,6 +8,7 @@ mod icon;
 mod menu;
 mod picker;
 mod project_view;
+mod session;
 mod shortcuts;
 mod taskbar;
 
@@ -105,7 +106,8 @@ enum Message {
     /// Sent once at startup, when the event loop is running: sets the Dock
     /// icon and puts up the menu bar.
     Started,
-    /// Windows: the window to put the menu bar in (see [`menu::install`]).
+    /// Windows: our window, for the menu bar, taskbar progress and closing
+    /// when Windows asks (see [`menu::install`]).
     AttachMenu(isize),
     /// A menu item, or its shortcut.
     Menu(Command),
@@ -315,7 +317,11 @@ impl App {
                 icon::set_dock_icon();
                 return menu::install(Message::AttachMenu);
             }
-            Message::AttachMenu(window) => menu::attach(window),
+            Message::AttachMenu(window) => {
+                taskbar::set_window(window);
+                session::close_when_asked(window);
+                menu::attach(window);
+            }
             Message::Menu(command) => return self.command(command),
             Message::AboutFilter(filter) => {
                 if let Some(Overlay::About(about)) = &mut self.overlay {
