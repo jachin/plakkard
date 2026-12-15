@@ -160,15 +160,16 @@ scans the project and:
 - The holder refreshes `heartbeatAt` about every 30 s.
 - Edits are saved about 2 s after the last change, and when the window is
   closed (the lock is released then too). If that save fails, the window stays
-  open with the error; closing again quits without saving. Cmd+Q on macOS skips
-  this, but at most the last 2 s of typing is lost, and the leftover lock is
-  reclaimed on the next open (see below).
+  open with the error; closing again quits without saving.
+- Quitting some other way (on macOS from the Dock, at logout or shutdown,
+  where AppKit ends the process with `exit`) skips that, so at most the last
+  2 s of typing is lost; the lock is still released, by an `atexit` handler.
+  On Windows, sign-out and shutdown close the window properly instead.
 - Anyone else gets a read-only view showing who holds the lock.
 - A lock whose heartbeat is older than a few minutes is **stale**; the app
   offers to break it (with confirmation).
 - A lock left by **your own** user on **this** machine whose process no longer
-  runs (a crash, or Cmd+Q, which on macOS exits without cleanup) is reclaimed
-  silently on open. Locks from other machines are never judged this way: we
+  runs (a crash, or the app being killed) is reclaimed silently on open. Locks from other machines are never judged this way: we
   can't see their processes.
 - The last open project is remembered in the user's settings and reopened at
   startup; closing a project yourself forgets it. An unreachable project

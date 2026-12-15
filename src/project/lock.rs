@@ -4,6 +4,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, Once};
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -68,7 +69,8 @@ pub enum LockError {
     Io(#[from] io::Error),
 }
 
-/// A held lock. Dropping it releases the lock (if it is still ours).
+/// A held lock. Dropping it releases the lock (if it is still ours), and so
+/// does the process exiting without dropping it (see [`HELD`]).
 #[derive(Debug)]
 pub struct ProjectLock {
     path: PathBuf,
@@ -104,6 +106,7 @@ impl ProjectLock {
             .open(&path)?;
         file.write_all(&serde_json::to_vec_pretty(&info).expect("lock info serializes"))?;
         super::sync(&file)?;
+        hold(&path, &info);
         Ok(Self { path, info })
     }
 
@@ -139,14 +142,66 @@ impl ProjectLock {
 
 impl Drop for ProjectLock {
     fn drop(&mut self) {
-        let Some(root) = self.path.parent() else {
-            return;
-        };
-        if let Ok(Some(current)) = read(root)
-            && current.is_same_holder(&self.info)
-        {
-            let _ = fs::remove_file(&self.path);
+        if let Ok(mut held) = HELD.lock() {
+            held.retain(|(path, _)| *path != self.path);
         }
+        release(&self.path, &self.info);
+    }
+}
+
+/// Removes the lock file at `path` if it's still the one `info` took.
+fn release(path: &Path, info: &LockInfo) {
+    let Some(root) = path.parent() else {
+        return;
+    };
+    if let Ok(Some(current)) = read(root)
+        && current.is_same_holder(info)
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// The locks this process holds, released when it exits without dropping
+/// them. On macOS that's how the app ends when it's quit from the Dock, at
+/// logout or shutdown, or by ⌘Q while a sheet is up: AppKit calls `exit`,
+/// which runs `atexit` handlers but no Rust destructors. Without this, the
+/// lock stays until it goes stale, and other computers can only break it.
+/// (Windows ends a process without `atexit` handlers; there the window is
+/// closed properly instead, see src/app/session.rs.)
+static HELD: Mutex<Vec<(PathBuf, LockInfo)>> = Mutex::new(Vec::new());
+
+fn hold(path: &Path, info: &LockInfo) {
+    static AT_EXIT: Once = Once::new();
+    AT_EXIT.call_once(|| {
+        unsafe extern "C" {
+            fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
+        }
+        // SAFETY: registers a function that lives as long as the program.
+        unsafe { atexit(release_held) };
+    });
+    if let Ok(mut held) = HELD.lock() {
+        held.push((path.to_path_buf(), info.clone()));
+    }
+}
+
+/// Releases every lock still held. Run at exit; never panics or blocks.
+extern "C" fn release_held() {
+    release_held_where(|_| true);
+}
+
+fn release_held_where(which: impl Fn(&Path) -> bool) {
+    let held = match HELD.try_lock() {
+        Ok(mut held) => {
+            let (go, stay) = std::mem::take(&mut *held)
+                .into_iter()
+                .partition(|(path, _)| which(path));
+            *held = stay;
+            go
+        }
+        Err(_) => return,
+    };
+    for (path, info) in held {
+        release(&path, &info);
     }
 }
 
@@ -161,8 +216,6 @@ pub fn read(project_root: &Path) -> Result<Option<LockInfo>, LockError> {
     }
 }
 
-/// Removes someone else's lock. Callers must confirm with the user first,
-/// and should only offer this for stale or unreadable locks.
 fn process_running(pid: u32) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
     let pid = Pid::from_u32(pid);
@@ -178,6 +231,8 @@ fn process_running(pid: u32) -> bool {
     system.process(pid).is_some()
 }
 
+/// Removes someone else's lock. Callers must confirm with the user first,
+/// and should only offer this for stale or unreadable locks.
 pub fn break_lock(project_root: &Path) -> io::Result<()> {
     match fs::remove_file(project_root.join(LOCK_FILE)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -268,6 +323,56 @@ mod tests {
         drop(ProjectLock::acquire(dir.path()).unwrap());
         assert!(read(dir.path()).unwrap().is_none());
         ProjectLock::acquire(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn locks_not_dropped_are_released_at_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let lock = ProjectLock::acquire(dir.path()).unwrap();
+        let kept = ProjectLock::acquire(other.path()).unwrap();
+        drop(kept);
+        // As if the process ended without running destructors.
+        std::mem::forget(lock);
+        release_held_where(|p| p.starts_with(dir.path()));
+        assert!(read(dir.path()).unwrap().is_none());
+        // Only ours: one taken over by someone else is left alone.
+        let mut again = ProjectLock::acquire(dir.path()).unwrap();
+        again.info.pid += 1;
+        let stolen = again.info.clone();
+        write_atomic(
+            &dir.path().join(LOCK_FILE),
+            &serde_json::to_vec(&stolen).unwrap(),
+        )
+        .unwrap();
+        std::mem::forget(again);
+        release_held_where(|p| p.starts_with(dir.path()));
+        assert_eq!(read(dir.path()).unwrap(), Some(stolen));
+    }
+
+    /// Run by `exiting_releases_the_lock`, in a process of its own.
+    #[test]
+    #[ignore]
+    fn take_the_lock_and_exit() {
+        if let Some(dir) = std::env::var_os("PLAKKARD_LOCK_AND_EXIT") {
+            std::mem::forget(ProjectLock::acquire(Path::new(&dir)).unwrap());
+            std::process::exit(0);
+        }
+    }
+
+    /// The process exiting (as AppKit ends the app) releases its lock.
+    #[cfg(unix)]
+    #[test]
+    fn exiting_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "project::lock::tests::take_the_lock_and_exit"])
+            .args(["--ignored", "--quiet"])
+            .env("PLAKKARD_LOCK_AND_EXIT", dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(read(dir.path()).unwrap().is_none());
     }
 
     #[test]

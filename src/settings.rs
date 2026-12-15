@@ -9,6 +9,13 @@ use serde::{Deserialize, Serialize};
 
 const KEYRING_SERVICE: &str = "plakkard";
 
+/// What the system's password store is called, for messages.
+pub const KEY_STORE: &str = if cfg!(windows) {
+    "Credential Manager"
+} else {
+    "keychain"
+};
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -73,7 +80,7 @@ pub fn api_key(server_url: &str) -> Option<String> {
 pub fn set_api_key(server_url: &str, key: &str) -> Result<(), String> {
     entry(server_url)?
         .set_password(key)
-        .map_err(|e| format!("couldn't store the API key in the keychain: {e}"))
+        .map_err(|e| format!("couldn't store the API key in the {KEY_STORE}: {e}"))
 }
 
 #[cfg(test)]

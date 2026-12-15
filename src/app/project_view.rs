@@ -352,6 +352,7 @@ impl ProjectView {
             skipped,
             failures: Vec::new(),
         });
+        super::taskbar::progress(0, total);
     }
 
     /// Records one finished import. When the last one finishes, saves and
@@ -373,6 +374,7 @@ impl ProjectView {
             Err(e) => progress.failures.push((name, e)),
         }
         if progress.done < progress.total {
+            super::taskbar::progress(progress.done, progress.total);
             return None;
         }
         self.finish_import()
@@ -382,6 +384,7 @@ impl ProjectView {
     /// returning a summary if there's anything to report.
     pub fn finish_import(&mut self) -> Option<String> {
         let progress = self.importing.take()?;
+        super::taskbar::clear();
         let mut summary = Vec::new();
         if let Err(e) = self.autosave() {
             summary.push(format!("Saving the gallery failed: {e}"));
@@ -1535,7 +1538,7 @@ impl ProjectView {
                 .on_input(Message::ChooserFilter),
             list,
             row![
-                text("↑/↓ choose · Return moves · Esc cancels")
+                text(format!("↑/↓ choose · {RETURN} moves · Esc cancels"))
                     .size(12)
                     .style(text::secondary),
                 space::horizontal(),
@@ -1722,7 +1725,7 @@ impl ProjectView {
             text(counts).size(12).style(text::secondary),
             space::horizontal(),
             text(format!(
-                "Arrows select (Shift: more) · {ALT}←/→ moves · ⇧{CMD}M or drag to a folder \
+                "Arrows select (Shift: more) · {ALT}←/→ moves · {SHIFT_CMD}M or drag to a folder \
                  · {DELETE} removes"
             ))
             .size(12)
@@ -1907,7 +1910,7 @@ impl ProjectView {
 
     /// Space / the Play button.
     fn play_pause(&mut self) -> Result<(), String> {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", windows)) {
             return self.update(Message::OpenVideo).map(|_| ());
         }
         if let Some(video) = self.load_video()? {
@@ -1952,7 +1955,7 @@ impl ProjectView {
             .into(),
             None => self.picture(key, f32::INFINITY, Size::Preview),
         };
-        let controls: Element<'_, Message> = if cfg!(target_os = "macos") {
+        let controls: Element<'_, Message> = if cfg!(any(target_os = "macos", windows)) {
             let playing = video.is_some_and(|v| v.player.is_playing());
             let position = video.map_or(0.0, |v| v.player.position());
             let duration = video.and_then(|v| v.player.duration());
@@ -2109,7 +2112,7 @@ impl ProjectView {
                 .on_action(Message::DescriptionEdited)
                 .height(Length::Fill),
             text(format!(
-                "↑/↓: previous/next picture, also while typing a caption · Return: next · \
+                "↑/↓: previous/next picture, also while typing a caption · {RETURN}: next · \
                  Tab: next field · Esc leaves a text field · {ALT}←/→ moves the picture · \
                  {DELETE} removes it"
             ))
@@ -2253,6 +2256,18 @@ const DELETE: &str = if cfg!(target_os = "macos") {
     "⌫"
 } else {
     "Delete"
+};
+/// Shift with the command key: "⇧⌘" on a Mac, "Ctrl+Shift+" elsewhere.
+const SHIFT_CMD: &str = if cfg!(target_os = "macos") {
+    "⇧⌘"
+} else {
+    "Ctrl+Shift+"
+};
+/// The Return key, which Windows and Linux keyboards call Enter.
+const RETURN: &str = if cfg!(target_os = "macos") {
+    "Return"
+} else {
+    "Enter"
 };
 
 fn remove_dialog(dialog: &RemoveDialog) -> Element<'_, Message> {

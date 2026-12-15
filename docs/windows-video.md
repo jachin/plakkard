@@ -1,139 +1,101 @@
-# Video on Windows without ffmpeg: notes
+# Video on Windows
 
-On macOS, Plakkard converts videos with the system's AVFoundation
-(`src/video/apple.rs`) and only falls back to ffmpeg for formats macOS can't
-read. On Windows it still needs ffmpeg. These notes cover what Windows has
-built in to do the same, for when we get to it. Nothing here has been tried
-yet: points marked *(check)* are what I'd verify first on a Windows 11 machine.
+On Windows, Plakkard converts, thumbnails and plays videos with the system's
+Media Foundation, as it uses AVFoundation on macOS. ffmpeg is needed only for
+HDR videos and for formats Windows can't read. This note describes how it
+works and what was measured. It was written on a Windows 11 PC with Intel
+Iris Xe graphics (Quick Sync) and the HEVC, VP9 and AV1 Store extensions
+installed.
 
-## What we need
+## Converting (`src/video/windows.rs`)
 
-Not a web-ready file: a separate tool optimizes for the web later. Plakkard
-only needs a good master copy:
+1. **Probe** with an `IMFSourceReader`: the video and audio codecs, size,
+   frame rate, rotation (`MF_MT_VIDEO_ROTATION`), whether the video is HDR
+   (`MF_MT_TRANSFER_FUNCTION` is PQ or HLG) and whether H.264 is above
+   8 bits.
+2. **H.264 (8-bit, not HDR) with AAC or no audio is remuxed.** The
+   compressed samples go from the Source Reader to a Sink Writer without
+   decoding. The frames come out bit-identical (their MD5s match).
+3. **Anything else is transcoded** with WinRT's `MediaTranscoder`, using
+   `MediaEncodingProfile::CreateMp4` set to the source's size and frame rate.
+   The bitrate is about 0.15 bits per pixel per frame (≈ 9 Mb/s at 1080p30,
+   37 Mb/s at 4K30), audio is 192 kb/s AAC, and hardware encoding is on. A
+   4-second 1080p HEVC clip converts in 1.4 s and scores **SSIM 0.997**
+   against the source, the same as the macOS path.
+4. **Finishing (`src/video/mp4.rs`).** Media Foundation keeps none of the
+   original's metadata, so after converting we edit the MP4's boxes
+   ourselves:
+   - The recording date is written as `©day` (UTC) and the place as `©xyz`
+     (ISO 6709), in `moov/udta`, where the other conversions put them. They
+     come from the original: iPhone `mdta` keys, `©day`/`©xyz`, else the
+     `mvhd` time.
+   - The display matrix (which way up) is copied from the original's video
+     track, unless the encoder already turned the pixels.
+   - An **edit list** is added to the video track. Media Foundation starts
+     the video at its first composition offset (two frames with B-frames)
+     and writes no edit list, so without this the picture runs 67 ms behind
+     the sound.
+   - The index (`moov`) is moved before the media data (faststart), with
+     the chunk offsets adjusted (to 64-bit `co64` past 4 GB).
 
-- H.264 video + AAC audio in MP4, at the original size and frame rate, at a
-  quality clearly above what the web version will use (on macOS: about
-  9 Mb/s at 1080p and 25 Mb/s at 4K, SSIM ≈ 0.997 against the source).
-- HDR (iPhone HLG / Dolby Vision, HDR10) turned into SDR BT.709 that doesn't
-  look washed out.
-- Upright (rotation applied or kept as a flag).
-- Recording date and location kept.
-- A frame for thumbnails.
+**The fallback to ffmpeg.** `VideoError::Unreadable` sends the conversion to
+ffmpeg if it's installed, and otherwise reaches the user as "Windows can't
+read this video … installing ffmpeg lets Plakkard convert it". This happens
+when:
 
-## The building blocks
+- **Windows has no decoder.** The Source Reader then lists no video stream,
+  or `PrepareFileTranscodeAsync` says it can't transcode. Examples are
+  FFV1, ProRes, and HEVC without the HEVC Video Extension. The extension is
+  preinstalled on many PCs, otherwise it's a Store install. The fallback
+  without the extension hasn't been tried on a PC that lacks it.
+- **The video is HDR.** `MediaTranscoder` does not tone-map. An HLG clip came
+  out far too dark (mean luma 68 where the SDR source has 126, SSIM 0.80),
+  and the Source Reader's RGB frames are washed out. ffmpeg's zscale
+  tone-mapping does it properly. Thumbnails of HDR video also go to ffmpeg
+  when it's installed; without it, a washed-out thumbnail is better than
+  none. A built-in path for HDR would mean decoding to P010 and tone-mapping
+  in the D3D11 video processor (which can map HDR10 to SDR on Windows 11,
+  but with HLG and quality depending on the driver) before encoding with a
+  Sink Writer. That's a lot more code, so it's left for if bundling ffmpeg
+  becomes a problem.
 
-Everything is reachable from Rust through Microsoft's own `windows` crate
-(features `Media_Transcoding`, `Media_MediaProperties`, `Media_Editing`,
-`Storage` for WinRT; `Win32_Media_MediaFoundation` for Media Foundation).
+## Thumbnails
 
-### 1. `Windows.Media.Transcoding.MediaTranscoder` (WinRT): start here
+An `IMFSourceReader` with video processing on decodes one frame as RGB32. It
+takes the frame at a quarter of the clip or 1 s, whichever is earlier, to
+avoid a black first frame. The frame is cropped to the picture (decoders pad
+1080 to 1088), turned upright by `MF_MT_VIDEO_ROTATION`, scaled down to fit
+and saved as JPEG.
 
-The closest thing to AVFoundation's export session: give it a source file, a
-destination file and an encoding profile, and it does the rest.
+## Playing (`src/player.rs`)
 
-- `MediaEncodingProfile::CreateMp4(VideoEncodingQuality::…)` gives H.264 +
-  AAC in MP4. The profile's `Video` properties can be changed: set the
-  width, height and frame rate to the source's (read with
-  `MediaEncodingProfile::CreateFromFileAsync`), and the bitrate. With
-  `VideoEncodingQuality::Auto` it keeps the source's size *(check)*.
-- Hardware encoding is on by default (`HardwareAccelerationEnabled`), through
-  whatever the GPU driver provides (Intel Quick Sync, NVIDIA NVENC, AMD AMF),
-  with Microsoft's software H.264 encoder otherwise.
-- Bitrate: there's no "quality" knob, only a bitrate. Something like
-  0.15 bits per pixel per frame (≈ 9 Mb/s at 1080p30, 37 Mb/s at 4K30) is
-  comfortably above web quality. Measure SSIM against the source as was done
-  for macOS.
-- `PrepareFileTranscodeAsync` reports whether it can do it at all
-  (`CanTranscode`, `FailureReason`): that's the signal to fall back to
-  ffmpeg, like `VideoError::Unreadable` on macOS.
-- Progress is reported, so a per-file progress bar comes free.
+`IMFMediaEngine` runs in frame-server mode on a D3D11 device of its own. It
+decodes on the GPU, keeps time and plays the sound. On each draw,
+`OnVideoStreamTick` says whether there's a new frame. If there is,
+`TransferVideoFrame` scales it into a BGRA texture of at most 1920 px, which
+is copied to a staging texture and read back for the image widget, as on
+macOS. The engine applies the rotation itself. Errors arrive through an
+`IMFMediaEngineNotify`.
 
-### 2. Media Foundation: `IMFSourceReader` → `IMFSinkWriter` (Win32)
+## Tests
 
-The lower-level path, if the transcoder can't be made to do something (HDR,
-or exact quality settings). Read decoded frames, write encoded ones:
+`cargo test video:: player::` runs, with ffmpeg making the test clips:
 
-- `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS` for hardware encode/decode.
-- The H.264 encoder takes `CODECAPI_AVEncCommonRateControlMode` =
-  quality-based VBR and `CODECAPI_AVEncCommonQuality` (0–100), a real
-  quality setting like x264's CRF (support depends on the encoder *(check)*).
-- Much more code: the pump loop, media types for each stream, audio
-  re-encoding. Comparable to AVAssetReader/Writer, which we avoided on macOS.
+- remux of H.264/AAC, keeping the date and place;
+- HEVC with PCM audio converted to H.264/AAC;
+- HDR left to ffmpeg, which tone-maps it;
+- rotated H.264 and HEVC that are shown and thumbnailed upright, and that
+  match ffmpeg's frames;
+- the sound in sync and the index first;
+- an FFV1/FLAC MKV that falls back to ffmpeg;
+- the player: frame sizes (rotated too), play, pause, seek, and errors.
 
-### 3. Thumbnails
+To check quality by hand on real clips:
 
-- Simplest: `Windows.Media.Editing.MediaClip::CreateFromFileAsync`, put in a
-  `MediaComposition`, then `GetThumbnailAsync(time, width, height,
-  VideoFramePrecision::NearestKeyFrame)` gives an image stream (JPEG can be
-  asked for via `BitmapEncoder`).
-- Or the Shell's `IShellItemImageFactory::GetImage` (what Explorer shows).
-  Needs the codec installed, same as everything else here.
+```powershell
+$env:PLAKKARD_CONVERT = 'C:\clips\a.mov;C:\clips\b.mov'
+cargo test convert_by_hand -- --ignored --nocapture
+```
 
-## What Windows can and can't read out of the box
-
-| Format | Built in? |
-|---|---|
-| MP4 / MOV with H.264 + AAC | Yes |
-| HEVC (iPhone, most Android since ~2018) | Only with **HEVC Video Extensions** from the Microsoft Store. Many PCs have the free "from device manufacturer" version preinstalled; otherwise it's a paid ($0.99) Store install. This is the big one: most phone videos are HEVC. |
-| VP9, AV1 | Free Store extensions, usually preinstalled on Windows 11 *(check)* |
-| MKV | Yes (container); codecs as above |
-| AVI, WMV, MPEG-4 Part 2, MJPEG | Mostly yes |
-| ProRes | No (Apple's own; rare in Immich anyway) |
-
-So without the HEVC extension, iPhone videos can't be converted with the
-built-in path. Either ask the user to install it (detect with
-`CanTranscode` and link to the Store page), or fall back to ffmpeg.
-
-## HDR → SDR: the weak spot
-
-macOS tone-maps for free when exporting HDR to an H.264 preset. Windows is
-less clear:
-
-- The Media Foundation video processor (`CLSID_VideoProcessorMFT`, backed by
-  the GPU's D3D11 video processor) converts colour spaces, and on Windows 11
-  can map HDR10 (PQ) to SDR. How good it looks depends on the GPU driver
-  *(check)*.
-- HLG (iPhone's HDR format) and Dolby Vision are less well supported than
-  HDR10. Dolby Vision profile 8.4 iPhone files carry an HLG-compatible base
-  layer, so they'd be treated as HLG *(check)*.
-- Whether `MediaTranscoder` tone-maps on its own when the profile is SDR
-  H.264 is the first thing to test with a real iPhone HDR clip. If it only
-  re-tags the colour without tone mapping, the result looks washed out.
-  Then use ffmpeg for HDR sources (it's what the current Windows build does).
-
-## Date and location
-
-Neither WinRT nor Media Foundation copies the original's QuickTime metadata
-(iPhones store the date and place as `mdta` items). Options:
-
-- **Write the MP4 tags ourselves** (recommended): after converting, add
-  `©day` (date) and `©xyz` (ISO 6709 location) to the MP4, the same keys
-  the macOS path writes. The `mp4ameta` crate writes `©day` in the iTunes
-  metadata (`ilst`). `©xyz` lives in `moov/udta`, which needs a small box
-  writer of our own (MP4 boxes are simple). The values come from Immich's
-  `exifInfo`, which we already have for every asset, so we don't even need
-  to read them from the original. This works the same on every platform.
-- Or the Windows Property System (`IPropertyStore` on the output file:
-  `System.Media.DateEncoded`, the `System.GPS.*` properties). The MP4
-  property handler's support for writing these is limited *(check)*.
-
-## Rotation
-
-Phone videos are stored sideways with a rotation in the track header. Media
-Foundation exposes it as `MF_MT_VIDEO_ROTATION`. Whether the transcoder
-rotates the pixels, keeps the flag, or drops it *(check)*. If it drops it,
-apply the rotation with the video processor, or write the track matrix
-afterwards along with the tags above.
-
-## Suggested plan
-
-1. `src/video/windows.rs` with `convert` and `frame_jpeg`, the same shape as
-   `apple.rs`, using `MediaTranscoder` and `MediaComposition::GetThumbnailAsync`.
-2. Return `VideoError::Unreadable` when Windows can't transcode the source
-   (no HEVC extension, unknown format), so `video::convert` falls back to
-   ffmpeg if it's installed, with a message pointing at the HEVC extension.
-3. Use ffmpeg for HDR sources until the built-in tone mapping is checked.
-4. Write date and location into the MP4 ourselves, from Immich's data.
-5. Test on Windows 11 with real phone clips: iPhone HEVC SDR and HDR, an
-   Android H.264 clip, a portrait video, a 4K clip. Compare SSIM and look at
-   the HDR one on an SDR screen.
+This writes `a.win.mp4` and `a.thumb.jpg` next to each clip. Compare a
+converted clip with ffmpeg's `ssim` filter.

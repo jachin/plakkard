@@ -35,12 +35,12 @@ impl Tools {
         })
     }
 
-    #[cfg(test)] // for tests that make or inspect clips
+    #[cfg(all(test, any(target_os = "macos", windows)))] // for the system conversions' test clips
     pub fn ffmpeg(&self) -> &Path {
         &self.ffmpeg
     }
 
-    #[cfg(test)] // for tests that make or inspect clips
+    #[cfg(all(test, any(target_os = "macos", windows)))] // for the system conversions' test clips
     pub fn ffprobe(&self) -> &Path {
         &self.ffprobe
     }
@@ -63,6 +63,19 @@ fn search_dirs() -> Vec<PathBuf> {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
     }
     dirs
+}
+
+/// A command for ffmpeg or ffprobe. On Windows the app has no console, so
+/// each console program would open a window of its own; this keeps it hidden.
+pub(crate) fn tool_command(exe: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(exe);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
 }
 
 fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -262,7 +275,7 @@ pub fn ffmpeg_args(input: &Path, output: &Path, plan: &Plan, probe: &Probe) -> V
 }
 
 pub async fn probe(tools: &Tools, input: &Path) -> Result<Probe, VideoError> {
-    let out = Command::new(&tools.ffprobe)
+    let out = tool_command(&tools.ffprobe)
         .args([
             "-v",
             "error",
@@ -286,7 +299,7 @@ pub async fn probe(tools: &Tools, input: &Path) -> Result<Probe, VideoError> {
 pub async fn convert(tools: &Tools, input: &Path, output: &Path) -> Result<String, VideoError> {
     let probe = probe(tools, input).await?;
     let plan = Plan::for_probe(&probe);
-    let out = Command::new(&tools.ffmpeg)
+    let out = tool_command(&tools.ffmpeg)
         .args(ffmpeg_args(input, output, &plan, &probe))
         .stdin(Stdio::null())
         .kill_on_drop(true)
@@ -306,7 +319,7 @@ pub async fn frame_jpeg(tools: &Tools, input: &Path, max_side: u32) -> Result<Ve
         "thumbnail=50,scale='min(iw,{max_side})':'min(ih,{max_side})':\
          force_original_aspect_ratio=decrease"
     );
-    let out = Command::new(&tools.ffmpeg)
+    let out = tool_command(&tools.ffmpeg)
         .args(["-v", "error", "-i"])
         .arg(input)
         .args(["-vf", &filter, "-frames:v", "1", "-q:v", "3"])

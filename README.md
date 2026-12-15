@@ -22,12 +22,46 @@ devbox run bundle   # build target/bundle/Plakkard.app and Plakkard-<version>.dm
 
 Or `devbox shell` and use `cargo` directly.
 
-Videos: on macOS, the system's AVFoundation converts them; ffmpeg is only
-needed for the odd format macOS can't read (MKV, WebM, AVI…). On Windows and
+### Windows
+
+devbox needs Nix, which Windows doesn't have; install the toolchain with
+winget instead (once):
+
+```powershell
+winget install -e --id Rustlang.Rustup
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install -e --id Git.Git
+winget install -e --id Gyan.FFmpeg
+winget install -e --id JRSoftware.InnoSetup   # for the installer
+```
+
+Rust's MSVC toolchain needs the Build Tools' C++ linker and Windows SDK
+(the SDK's resource compiler also puts the icon into `plakkard.exe`).
+ffmpeg (a full build, with libx264 and zimg) is for video import and the
+video tests. Then, in a new terminal, `scripts\dev.ps1` does what the devbox
+scripts do:
+
+```powershell
+.\scripts\dev.ps1 run       # build and launch the app
+.\scripts\dev.ps1 test      # unit tests
+.\scripts\dev.ps1 check     # fmt, clippy, tests
+.\scripts\dev.ps1 licenses  # regenerate assets\licenses.json (needs Python 3.11+)
+.\scripts\dev.ps1 bundle    # build target\bundle\Plakkard-<version>-windows-x64.zip and -setup.exe
+```
+
+If PowerShell refuses to run scripts, allow local ones once with
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+`cargo run` (a debug build) keeps a console window for the app's output; a
+release build is a windowed app without one.
+
+Videos: the system converts them, with AVFoundation on macOS and Media
+Foundation on Windows ([docs/windows-video.md](docs/windows-video.md)).
+ffmpeg is only needed for the odd format the system can't read (MKV, WebM,
+AVI…) and, on Windows, for HDR video, which Windows doesn't tone-map. On
 Linux, video import needs `ffmpeg` and `ffprobe` (an ffmpeg build with
 libx264 and zimg; devbox provides one). The app looks next to its own
 executable, on `PATH`, and on macOS in Homebrew's and MacPorts' folders.
-Built-in options for Windows: [docs/windows-video.md](docs/windows-video.md).
 
 ### macOS app bundle
 
@@ -56,6 +90,39 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 - Videos need nothing extra on macOS (AVFoundation); ffmpeg isn't bundled,
   and is only used, if installed, for formats macOS can't read.
 
+### Windows build
+
+`.\scripts\dev.ps1 bundle` makes a release `plakkard.exe` (icon and version
+in its Properties, C runtime linked in, so it needs nothing installed), and
+in `target\bundle\`:
+
+- `Plakkard-<version>-windows-x64-setup.exe`, the installer
+  ([scripts/plakkard.iss](scripts/plakkard.iss), built with Inno Setup when
+  it's installed). It installs for the current user without admin rights
+  (or for everyone, if chosen), adds Plakkard to the Start menu and an
+  uninstaller to Settings → Apps. Run over an older version it updates it,
+  closing a running Plakkard first (which saves) and reopening it after.
+  Uninstalling leaves settings, the Immich key and galleries alone. For
+  scripted installs: `/VERYSILENT /CURRENTUSER`.
+- `Plakkard-<version>-windows-x64.zip`, to unzip and run anywhere.
+
+ARM64 ones too when the `aarch64-pc-windows-msvc` Rust target is installed.
+
+- Videos are converted and played with Windows' Media Foundation (HEVC
+  needs the HEVC Video Extension, preinstalled on many PCs). **ffmpeg** is
+  for HDR video and formats Windows can't read, and isn't in the zip or
+  installer unless asked for: `.\scripts\dev.ps1 bundle
+  -Ffmpeg path` copies the `ffmpeg.exe` and `ffprobe.exe` on `PATH` (or
+  `-Ffmpeg <folder>`) next to `plakkard.exe`, where the app finds them, with
+  ffmpeg's license. Gyan's full build is GPL (libx264), so a zip or
+  installer with it is GPL-bound to hand out.
+- **Signing:** set `PLAKKARD_SIGN_CERT` to a code-signing certificate's
+  thumbprint (CurrentUser\My) to sign the app, installer and uninstaller
+  with `signtool`. Unsigned builds run,
+  but SmartScreen warns on other PCs ("More info" → "Run anyway").
+- The Immich API key goes in Windows Credential Manager (under "plakkard"),
+  settings in `%APPDATA%\Plakkard\config\settings.json`.
+
 ## Keyboard shortcuts
 
 ⌘ is Ctrl and ⌥ (Option) is Alt on Windows.
@@ -81,7 +148,8 @@ count) and a `.dmg` with an Applications link, in `target/bundle/`.
 
 App-wide: ⌘N new project, ⌘O open project, ⌘W close project, ⌘, Settings,
 ⌘Q quit (saves first). Everything is also in the menu
-bar (in the window on Windows, where Settings is under File).
+bar (in the window on Windows, where Settings is under File, quitting is
+File → Exit or Alt+F4, and Alt plus the underlined letter opens a menu).
 
 **Settings** (⌘,): whether to ask before removing pictures, the Immich
 connection, and the version.
@@ -119,6 +187,9 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Play videos in the Captions tab (macOS: AVPlayer, with sound; elsewhere: the system's player)
 - [ ] Drag-and-drop reordering
 - [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)
-- [ ] Windows: built-in conversion (see docs/windows-video.md)
+- [x] Windows build: menu bar in the window, Ctrl shortcuts, icon in the .exe, zip bundle
+- [x] Windows: video conversion, thumbnails and playback with Media Foundation (ffmpeg for HDR)
+- [x] Windows: import progress on the taskbar button
+- [x] Windows: installer (Inno Setup): per user, Start menu, updates and uninstalls cleanly
 - [ ] Per-file progress for long video conversions
 - [ ] Remove an item from the gallery
