@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bump Plakkard's package version and keep Cargo.lock in sync.
+"""Bump Plakkard's package version, commit it, tag it, and push the release.
 
 Run through Devbox: devbox run version-bump -- major|minor|bug
 """
@@ -33,6 +33,62 @@ def ensure_clean_worktree() -> None:
         print("error: version bumps require a clean git worktree", file=sys.stderr)
         print(result.stdout, end="", file=sys.stderr)
         sys.exit("commit or stash all changes, then try again")
+
+
+def git_output(*args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        detail = result.stderr.strip()
+        sys.exit(f"error: git {' '.join(args)} failed{': ' + detail if detail else ''}")
+    return result.stdout.strip()
+
+
+def release_target(tag: str) -> tuple[str, str, str]:
+    branch = git_output("symbolic-ref", "--quiet", "--short", "HEAD")
+    remote = git_output("config", "--get", f"branch.{branch}.remote")
+    merge_ref = git_output("config", "--get", f"branch.{branch}.merge")
+    if remote == "." or not merge_ref.startswith("refs/heads/"):
+        sys.exit("error: the current branch must track a pushable remote branch")
+
+    identity = subprocess.run(
+        ["git", "var", "GIT_COMMITTER_IDENT"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if identity.returncode:
+        sys.exit("error: configure git user.name and user.email before releasing")
+
+    local_tag = subprocess.run(
+        ["git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag}"],
+        cwd=ROOT,
+        check=False,
+    )
+    if local_tag.returncode == 0:
+        sys.exit(f"error: local tag {tag} already exists")
+    if local_tag.returncode != 1:
+        sys.exit(f"error: couldn't check whether local tag {tag} exists")
+
+    remote_tag = subprocess.run(
+        ["git", "ls-remote", "--refs", remote, f"refs/tags/{tag}"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if remote_tag.returncode:
+        detail = remote_tag.stderr.strip()
+        sys.exit(f"error: couldn't check remote tag availability{': ' + detail if detail else ''}")
+    if remote_tag.stdout:
+        sys.exit(f"error: remote tag {tag} already exists")
+    return branch, remote, merge_ref
 
 
 def read_versions() -> tuple[str, str, str]:
@@ -119,19 +175,33 @@ def atomic_write(path: Path, content: str) -> None:
         raise
 
 
+def restore_version(
+    manifest_path: Path,
+    old_manifest: str,
+    lock_path: Path,
+    old_lock: str,
+) -> None:
+    atomic_write(manifest_path, old_manifest)
+    atomic_write(lock_path, old_lock)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Bump Plakkard's X.Y.Z version.")
+    parser = argparse.ArgumentParser(description="Bump Plakkard's X.Y.Z version and publish a release.")
     parser.add_argument("kind", choices=("major", "minor", "bug"))
     args = parser.parse_args()
 
     ensure_clean_worktree()
-    print("Running the full test suite before the version bump…", flush=True)
-    if run(["cargo", "test"]).returncode:
-        sys.exit("error: tests failed; version was not changed")
-
     current = read_versions()
     old_version = ".".join(current)
     new_version = bumped(current, args.kind)
+    tag = f"v{new_version}"
+    _, remote, merge_ref = release_target(tag)
+
+    print("Running the full test suite before the version bump…", flush=True)
+    if run(["cargo", "test"]).returncode:
+        sys.exit("error: tests failed; version was not changed")
+    ensure_clean_worktree()
+
     manifest_path, new_manifest, lock_path, new_lock = updated_contents(new_version)
     old_manifest = manifest_path.read_text(encoding="utf-8")
     old_lock = lock_path.read_text(encoding="utf-8")
@@ -143,11 +213,31 @@ def main() -> None:
         if run(["cargo", "check", "--locked"]).returncode:
             raise RuntimeError("cargo check --locked failed")
     except BaseException as error:
-        atomic_write(manifest_path, old_manifest)
-        atomic_write(lock_path, old_lock)
+        restore_version(manifest_path, old_manifest, lock_path, old_lock)
         sys.exit(f"error: {error}; restored version {old_version}")
 
-    print(f"Bumped Plakkard {old_version} -> {new_version} ({args.kind}).")
+    if run(["git", "add", "--", "Cargo.toml", "Cargo.lock"]).returncode:
+        run(["git", "reset", "--", "Cargo.toml", "Cargo.lock"])
+        restore_version(manifest_path, old_manifest, lock_path, old_lock)
+        sys.exit("error: git add failed; restored the previous version")
+    if run(["git", "commit", "-m", f"Bump version to {tag}"]).returncode:
+        run(["git", "reset", "--", "Cargo.toml", "Cargo.lock"])
+        restore_version(manifest_path, old_manifest, lock_path, old_lock)
+        sys.exit("error: git commit failed; restored the previous version")
+    if run(["git", "tag", "-a", tag, "-m", f"Release {tag}"]).returncode:
+        sys.exit(f"error: commit created but tag creation failed; create {tag} manually")
+
+    print(f"Pushing commit and tag {tag} to {remote}…", flush=True)
+    if run([
+        "git", "push", "--atomic", remote,
+        f"HEAD:{merge_ref}", f"refs/tags/{tag}",
+    ]).returncode:
+        sys.exit(
+            f"error: local commit and tag {tag} were created but not pushed; "
+            f"retry with git push --atomic {remote} HEAD:{merge_ref} refs/tags/{tag}"
+        )
+
+    print(f"Released Plakkard {old_version} -> {new_version}: committed, tagged {tag}, and pushed.")
 
 
 if __name__ == "__main__":

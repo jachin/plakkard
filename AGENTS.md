@@ -12,7 +12,7 @@ On macOS and Linux, use Devbox for Rust and the external tools. Do not assume `c
 devbox run run       # build and launch the app
 devbox run test      # run the full test suite
 devbox run check     # formatting, clippy with warnings denied, and tests
-devbox run version-bump -- bug # bump package version; requires a clean worktree
+devbox run version-bump -- bug # test, bump, commit, tag, push; requires a clean worktree
 devbox run bundle    # package a macOS app and DMG (macOS only)
 ```
 
