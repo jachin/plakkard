@@ -29,6 +29,9 @@
       "licenses": [
         "python3 scripts/licenses.py"
       ],
+      "version-bump": [
+        "python3 scripts/bump_version.py \"$@\""
+      ],
       "bundle": [
         "scripts/bundle-macos.sh"
       ]

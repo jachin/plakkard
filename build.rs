@@ -1,5 +1,5 @@
 //! Stamps the git commit into the build, for the version shown in Settings
-//! and About ("0.1.0 (64ac0d4)"). Without git (a source archive) there's none.
+//! and About (package version plus commit). Without git (a source archive) there's none.
 //!
 //! On Windows it also puts the icon and the version into the .exe, for
 //! File Explorer, the taskbar and the file's Properties.

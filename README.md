@@ -17,6 +17,7 @@ devbox run test     # unit tests
 devbox run check    # fmt, clippy, tests
 devbox run icons    # regenerate icon.png/.icns/.ico from assets/icon.svg
 devbox run licenses # regenerate assets/licenses.json after changing dependencies
+devbox run version-bump -- bug # bump patch (also: major or minor); requires a clean worktree
 devbox run bundle   # build target/bundle/Plakkard.app and Plakkard-<version>.dmg
 ```
 
