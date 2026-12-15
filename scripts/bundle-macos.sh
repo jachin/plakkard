@@ -64,7 +64,7 @@ done
 
 binaries=()
 for t in "${targets[@]}"; do
-    echo "Building for $t…"
+    echo "Building for ${t}…"
     cargo build --release --locked --target "$t"
     binaries+=("target/$t/release/plakkard")
 done
