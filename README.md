@@ -187,7 +187,7 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 - [x] Play videos in the Captions tab (macOS: AVPlayer, with sound; elsewhere: the system's player)
 - [ ] Drag-and-drop reordering
 - [x] macOS: video conversion and thumbnails with AVFoundation (hardware encoding, no ffmpeg)
-- [x] Windows build: menu bar in the window, Ctrl shortcuts, icon in the .exe, zip bundle, CI
+- [x] Windows build: menu bar in the window, Ctrl shortcuts, icon in the .exe, zip bundle
 - [x] Windows: video conversion, thumbnails and playback with Media Foundation (ffmpeg for HDR)
 - [x] Windows: import progress on the taskbar button
 - [x] Windows: installer (Inno Setup): per user, Start menu, updates and uninstalls cleanly
