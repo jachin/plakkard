@@ -26,7 +26,7 @@ use crate::import::{self, Imported};
 use crate::project::{Project, lock};
 use crate::settings::Settings;
 use connection::{Connected, ConnectionView};
-use menu::Command;
+use menu::{Command, Event};
 use picker::PickerView;
 use project_view::ProjectView;
 use shortcuts::Shortcuts;
@@ -127,6 +127,11 @@ enum Message {
     Resized(iced::Size),
     /// The last project's folder was checked at startup (`Err` if unreachable).
     ReopenChecked(PathBuf, Result<(), String>),
+    /// Open a project from the recent list (welcome screen or menu).
+    OpenRecentProject(PathBuf),
+    /// The recent project's folder was checked before opening it (`Err` if
+    /// unreachable).
+    RecentChecked(PathBuf, Result<(), String>),
     /// Try the last gallery again (its drive may be connected now).
     RetryReopen,
     /// Stop offering the last gallery.
@@ -199,13 +204,17 @@ impl App {
             ]),
             Screen::Welcome { .. } => Subscription::none(),
         };
-        let menu = menu::events().map(Message::Menu);
+        let menu = menu::events().map(|e| match e {
+            Event::Command(command) => Message::Menu(command),
+            Event::OpenProject(path) => Message::OpenRecentProject(path),
+        });
         Subscription::batch([close, resize, keys, heartbeat, menu])
     }
 
     fn update_and_sync_menu(&mut self, message: Message) -> Task<Message> {
         let task = self.update(message);
         menu::sync(self.menu_state());
+        menu::sync_recent(&self.settings.recent_projects);
         task
     }
 
@@ -410,22 +419,7 @@ impl App {
                     Message::OpenLocationPicked,
                 );
             }
-            Message::OpenLocationPicked(Some(path)) => {
-                if let Screen::Project(view) = &mut self.screen {
-                    if view.project().root == path {
-                        return Task::none(); // already open
-                    }
-                    // Opening another project closes this one.
-                    if let Err(e) = view.save_if_dirty() {
-                        self.error = Some(format!("Couldn't save before opening another: {e}"));
-                        return Task::none();
-                    }
-                }
-                match Project::open(&path) {
-                    Ok((project, _report)) => return self.show_project(project),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
-            }
+            Message::OpenLocationPicked(Some(path)) => return self.open_at(path),
             Message::CreateLocationPicked(None) | Message::OpenLocationPicked(None) => {}
 
             Message::ReopenChecked(path, result) => {
@@ -447,6 +441,13 @@ impl App {
                     }
                 }
             }
+            Message::OpenRecentProject(path) => return open_recent(path),
+            Message::RecentChecked(path, result) => match result {
+                Ok(()) => return self.open_at(path),
+                Err(e) => {
+                    self.error = Some(format!("Couldn't open {}: {e}", path.display()));
+                }
+            },
             Message::RetryReopen => {
                 if let Screen::Welcome {
                     last: Some(last), ..
@@ -634,6 +635,28 @@ impl App {
         })
     }
 
+    /// Opens the project at `path`, saving the open project first (opening
+    /// another project closes this one).
+    fn open_at(&mut self, path: PathBuf) -> Task<Message> {
+        if let Screen::Project(view) = &mut self.screen {
+            if view.project().root == path {
+                return Task::none(); // already open
+            }
+            // Opening another project closes this one.
+            if let Err(e) = view.save_if_dirty() {
+                self.error = Some(format!("Couldn't save before opening another: {e}"));
+                return Task::none();
+            }
+        }
+        match Project::open(&path) {
+            Ok((project, _report)) => self.show_project(project),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                Task::none()
+            }
+        }
+    }
+
     fn show_project(&mut self, project: Project) -> Task<Message> {
         self.remember_project(Some(&project.root));
         self.picker = None;
@@ -645,11 +668,18 @@ impl App {
         task
     }
 
-    /// Saves which project to reopen at the next startup. Failing to save this is
-    /// not worth interrupting the user for.
+    /// Saves which project to reopen at the next startup, and remembers it in
+    /// the recent-projects list. Failing to save this is not worth interrupting
+    /// the user for.
     fn remember_project(&mut self, root: Option<&Path>) {
         let root = root.map(Path::to_path_buf);
-        match Settings::update(|s| s.last_project = root) {
+        match Settings::update(|s| {
+            s.last_project = root;
+            let root = s.last_project.clone();
+            if let Some(root) = root {
+                s.remember_recent(&root);
+            }
+        }) {
             Ok(saved) => self.settings = saved,
             Err(e) => eprintln!("couldn't remember the open project: {e}"),
         }
@@ -678,9 +708,12 @@ impl App {
             ),
             Some(Overlay::About(state)) => about::view(state),
             None => match &self.screen {
-                Screen::Welcome { new_title, last } => {
-                    welcome(new_title, last.as_ref(), self.immich.as_ref())
-                }
+                Screen::Welcome { new_title, last } => welcome(
+                    new_title,
+                    last.as_ref(),
+                    self.immich.as_ref(),
+                    &self.settings.recent_projects,
+                ),
                 Screen::Project(v) => {
                     let picker = self
                         .picker
@@ -728,13 +761,25 @@ fn reopen(path: PathBuf) -> Task<Message> {
     })
 }
 
+/// Checks that a recent project can be reached, then opens it. The check
+/// keeps a disconnected network share from stalling the app (see `reopen`).
+fn open_recent(path: PathBuf) -> Task<Message> {
+    Task::perform(check_reachable(path.clone()), move |r| {
+        Message::RecentChecked(path, r)
+    })
+}
+
+/// How a project is named in lists and menus: its folder's name
+/// ("Trip.gallery"), or the whole path if there isn't one.
+pub(crate) fn project_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 /// The last gallery, while it's reopened or when it couldn't be.
 fn last_project(last: &LastProject) -> Element<'_, Message> {
-    let name = last
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| last.path.display().to_string());
+    let name = project_name(&last.path);
     let Some(problem) = &last.problem else {
         return text(format!("Opening {name}…"))
             .size(14)
@@ -766,10 +811,29 @@ fn last_project(last: &LastProject) -> Element<'_, Message> {
     .into()
 }
 
+/// One entry in the welcome screen's recent-projects list: the project's
+/// name, with where it lives alongside.
+fn recent_project(path: &Path) -> Element<'static, Message> {
+    let parent = path
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    row![
+        button(text(project_name(path)).size(14))
+            .style(button::text)
+            .on_press(Message::OpenRecentProject(path.to_path_buf())),
+        text(parent).size(12).style(text::secondary),
+    ]
+    .spacing(8)
+    .align_y(iced::Center)
+    .into()
+}
+
 fn welcome<'a>(
     new_title: &'a str,
     last: Option<&'a LastProject>,
     immich: Option<&'a Connected>,
+    recent: &'a [PathBuf],
 ) -> Element<'a, Message> {
     let can_create = !new_title.trim().is_empty();
     let connection = match immich {
@@ -782,9 +846,17 @@ fn welcome<'a>(
     if let Some(last) = last {
         page = page.push(last_project(last));
     }
-    let page = page
+    let mut page = page
         .push(text("Open a gallery project, or create a new one.").size(14))
-        .push(button("Open project…").on_press(Message::OpenProject))
+        .push(button("Open project…").on_press(Message::OpenProject));
+    if !recent.is_empty() {
+        let mut list = column![text("Recent projects").size(18)].spacing(6);
+        for path in recent {
+            list = list.push(recent_project(path));
+        }
+        page = page.push(rule::horizontal(1)).push(list);
+    }
+    let page = page
         .push(rule::horizontal(1))
         .push(text("New project").size(18))
         .push(
@@ -938,5 +1010,18 @@ mod tests {
         assert_eq!(app.error, None);
         let _ = app.update(Message::RetryReopen);
         assert_eq!(problem(&app), Some(None));
+    }
+
+    #[test]
+    fn a_recent_project_that_cant_be_reached_shows_an_error() {
+        let (mut app, _) = App::new();
+        let path = PathBuf::from("/Volumes/Gone/Trip.gallery");
+        let _ = app.update(Message::RecentChecked(
+            path,
+            Err("its drive didn't respond".into()),
+        ));
+        let err = app.error.as_deref().unwrap_or_default();
+        assert!(err.contains("Trip.gallery"), "{err}");
+        assert!(err.contains("didn't respond"), "{err}");
     }
 }

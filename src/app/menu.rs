@@ -6,8 +6,23 @@
 //! On macOS the menu takes its shortcuts before the window sees them. On
 //! Windows the menu only shows them; the same keys reach the app as ordinary
 //! key presses, which [`shortcut`] turns into the same commands.
+//!
+//! The File menu's "Recent Projects" submenu is rebuilt whenever the list of
+//! recent projects changes ([`sync_recent`]); its items arrive as
+//! [`Event::OpenProject`].
+
+use std::path::{Path, PathBuf};
 
 use iced::keyboard::{Key, Modifiers};
+
+/// What the user chose from the menu bar.
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// A fixed menu item, or its shortcut.
+    Command(Command),
+    /// A project from the "Recent Projects" submenu.
+    OpenProject(PathBuf),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -61,6 +76,20 @@ impl Command {
     fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.id() == id)
     }
+}
+
+/// The id prefix for the "Recent Projects" submenu's items. The rest of the
+/// id is the project's path, so an item always names the project it opens.
+const RECENT_PREFIX: &str = "Recent:";
+
+fn recent_id(path: &Path) -> String {
+    format!("{RECENT_PREFIX}{}", path.display())
+}
+
+/// The project's path from a "Recent Projects" item's id, if that's what it
+/// is. Only the first colon is the prefix's: Windows paths contain more.
+fn recent_path(id: &str) -> Option<PathBuf> {
+    id.strip_prefix(RECENT_PREFIX).map(PathBuf::from)
 }
 
 /// What the app is doing, as far as the menu cares.
@@ -124,28 +153,35 @@ pub fn shortcut(key: &Key, m: Modifiers) -> Option<Command> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use native::{attach, events, install, sync};
+pub use native::{attach, events, install, sync, sync_recent};
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub use none::{attach, events, install, sync};
+pub use none::{attach, events, install, sync, sync_recent};
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native {
     use std::cell::RefCell;
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     use iced::futures::{SinkExt, Stream, StreamExt};
     use iced::{Subscription, Task};
     use muda::accelerator::{Accelerator, CMD_OR_CTRL, Code, Modifiers};
     use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-    use super::{Command, State, enabled};
+    use super::{Command, Event, State, enabled, recent_id, recent_path};
+    use crate::app::project_name;
 
     struct Installed {
         // Kept alive for as long as the app runs.
         _menu: Menu,
         items: HashMap<Command, MenuItem>,
         state: Option<State>,
+        /// The "Recent Projects" submenu and its items, rebuilt whenever the
+        /// list of recent projects changes.
+        recent: Submenu,
+        recent_paths: Vec<PathBuf>,
+        recent_items: Vec<MenuItem>,
     }
 
     thread_local! {
@@ -165,7 +201,7 @@ mod native {
         item
     }
 
-    fn build() -> Result<(Menu, HashMap<Command, MenuItem>), muda::Error> {
+    fn build() -> Result<(Menu, HashMap<Command, MenuItem>, Submenu), muda::Error> {
         let mut items = HashMap::new();
         let i = &mut items;
         let cmd = CMD_OR_CTRL;
@@ -200,6 +236,9 @@ mod native {
             )?)?;
         }
 
+        // The recent projects are filled in by `sync_recent`, once the app
+        // knows them; the submenu starts out greyed while the list is empty.
+        let recent = Submenu::new("&Recent Projects", false);
         let file = Submenu::with_items(
             "&File",
             true,
@@ -216,6 +255,8 @@ mod native {
                     "&Open Project…",
                     Some((cmd, Code::KeyO)),
                 ),
+                &sep(),
+                &recent,
                 &sep(),
                 &item(
                     i,
@@ -311,15 +352,18 @@ mod native {
         #[cfg(target_os = "windows")]
         menu.append(&Submenu::with_items("&Help", true, &[&about])?)?;
 
-        Ok((menu, items))
+        Ok((menu, items, recent))
     }
 
-    fn keep(menu: Menu, items: HashMap<Command, MenuItem>) {
+    fn keep(menu: Menu, items: HashMap<Command, MenuItem>, recent: Submenu) {
         MENU.with_borrow_mut(|m| {
             *m = Some(Installed {
                 _menu: menu,
                 items,
                 state: None,
+                recent,
+                recent_paths: Vec::new(),
+                recent_items: Vec::new(),
             })
         });
     }
@@ -331,9 +375,9 @@ mod native {
     #[cfg(target_os = "macos")]
     pub fn install<T: Send + 'static>(_attach: fn(isize) -> T) -> Task<T> {
         match build() {
-            Ok((menu, items)) => {
+            Ok((menu, items, recent)) => {
                 menu.init_for_nsapp();
-                keep(menu, items);
+                keep(menu, items, recent);
             }
             Err(e) => eprintln!("couldn't build the menu bar: {e}"),
         }
@@ -365,8 +409,8 @@ mod native {
     pub fn attach(hwnd: isize) {
         match build() {
             // SAFETY: `hwnd` is our window's, just handed back by Iced.
-            Ok((menu, items)) => match unsafe { menu.init_for_hwnd(hwnd) } {
-                Ok(()) => keep(menu, items),
+            Ok((menu, items, recent)) => match unsafe { menu.init_for_hwnd(hwnd) } {
+                Ok(()) => keep(menu, items, recent),
                 Err(e) => eprintln!("couldn't put up the menu bar: {e}"),
             },
             Err(e) => eprintln!("couldn't build the menu bar: {e}"),
@@ -383,25 +427,57 @@ mod native {
             for (command, item) in &m.items {
                 item.set_enabled(enabled(*command, &state));
             }
+            for item in &m.recent_items {
+                item.set_enabled(!state.blocked);
+            }
             m.state = Some(state);
         })
     }
 
+    /// Rebuilds the "Recent Projects" submenu when the list of recent
+    /// projects changes. Runs on the main thread, like [`sync`].
+    pub fn sync_recent(recent: &[PathBuf]) {
+        MENU.with_borrow_mut(|m| {
+            let Some(m) = m else { return };
+            if m.recent_paths == recent {
+                return;
+            }
+            m.recent_paths = recent.to_vec();
+            // Replace the submenu's items.
+            while m.recent.remove_at(0).is_some() {}
+            m.recent_items.clear();
+            let enabled = m.state.map(|s| !s.blocked).unwrap_or(false);
+            for path in recent {
+                let item = MenuItem::with_id(recent_id(path), project_name(path), enabled, None);
+                if m.recent.append(&item).is_err() {
+                    eprintln!("couldn't add a recent project to the menu");
+                }
+                m.recent_items.push(item);
+            }
+            m.recent.set_enabled(!recent.is_empty());
+        })
+    }
+
     /// The menu items the user chooses.
-    pub fn events() -> Subscription<Command> {
+    pub fn events() -> Subscription<Event> {
         Subscription::run(stream)
     }
 
-    fn stream() -> impl Stream<Item = Command> {
+    fn stream() -> impl Stream<Item = Event> {
         iced::stream::channel(16, async |mut output| {
             let (sender, mut receiver) = iced::futures::channel::mpsc::unbounded();
             MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
                 let _ = sender.unbounded_send(event.id);
             })));
             while let Some(id) = receiver.next().await {
-                if let Some(command) = Command::from_id(id.as_ref())
-                    && output.send(command).await.is_err()
-                {
+                let event = match recent_path(id.as_ref()) {
+                    Some(path) => Event::OpenProject(path),
+                    None => match Command::from_id(id.as_ref()) {
+                        Some(command) => Event::Command(command),
+                        None => continue,
+                    },
+                };
+                if output.send(event).await.is_err() {
                     break;
                 }
             }
@@ -411,9 +487,11 @@ mod native {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod none {
+    use std::path::PathBuf;
+
     use iced::{Subscription, Task};
 
-    use super::{Command, State};
+    use super::{Event, State};
 
     pub fn install<T: Send + 'static>(_attach: fn(isize) -> T) -> Task<T> {
         Task::none()
@@ -423,7 +501,9 @@ mod none {
 
     pub fn sync(_: State) {}
 
-    pub fn events() -> Subscription<Command> {
+    pub fn sync_recent(_: &[PathBuf]) {}
+
+    pub fn events() -> Subscription<Event> {
         Subscription::none()
     }
 }
@@ -436,7 +516,19 @@ mod tests {
     fn ids_round_trip() {
         for c in Command::ALL {
             assert_eq!(Command::from_id(&c.id()), Some(c));
+            // Recent-project ids never collide with a command's.
+            assert!(recent_path(&c.id()).is_none());
         }
+    }
+
+    #[test]
+    fn recent_project_ids_round_trip() {
+        let path = PathBuf::from("/Volumes/share/Trip.gallery");
+        assert_eq!(recent_path(&recent_id(&path)), Some(path));
+        // Windows paths contain a colon of their own; only the prefix's is
+        // stripped.
+        let win = PathBuf::from(r"C:\Users\me\Trip.gallery");
+        assert_eq!(recent_path(&recent_id(&win)), Some(win));
     }
 
     #[test]
