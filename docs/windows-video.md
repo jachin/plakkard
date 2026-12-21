@@ -79,9 +79,15 @@ macOS. The engine applies the rotation itself. Errors arrive through an
 
 ## Tests
 
-`cargo test video:: player::` runs, with ffmpeg making the test clips:
+On Windows, these tests run with ffmpeg generating their clips:
+
+```powershell
+devbox run cargo test video::
+devbox run cargo test player::
+```
 
 - remux of H.264/AAC, keeping the date and place;
+- conversion and thumbnailing of a generated H.264 clip;
 - HEVC with PCM audio converted to H.264/AAC;
 - HDR left to ffmpeg, which tone-maps it;
 - rotated H.264 and HEVC that are shown and thumbnailed upright, and that
@@ -92,10 +98,14 @@ macOS. The engine applies the rotation itself. Errors arrive through an
 
 To check quality by hand on real clips:
 
+This diagnostic is intentionally ignored by default; it requires named input
+clips and will not overwrite existing output files. It can only test the
+Media Foundation path when run on Windows.
+
 ```powershell
 $env:PLAKKARD_CONVERT = 'C:\clips\a.mov;C:\clips\b.mov'
-cargo test convert_by_hand -- --ignored --nocapture
+devbox run cargo test convert_by_hand -- --ignored --nocapture
 ```
 
-This writes `a.win.mp4` and `a.thumb.jpg` next to each clip. Compare a
-converted clip with ffmpeg's `ssim` filter.
+This writes `a.win.mp4` and `a.thumb.jpg` next to each clip, but refuses to
+overwrite either output. Compare a converted clip with ffmpeg's `ssim` filter.

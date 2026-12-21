@@ -20,7 +20,7 @@ only as a source of assets via its REST API.
 |---|---|
 | Form factor | Desktop app, cross-platform (macOS, Windows, Linux) |
 | Language / UI | Rust, [Iced](https://iced.rs) frontend |
-| Collaboration | Projects live on a shared network drive; one editor at a time via a lock file |
+| Collaboration | Projects live on a shared network drive; picture-level edit locks and short project transactions |
 | Project format | A plain directory (`Name.gallery/`) — **not** a zip. The zip is the export. |
 | Folders | Gallery folders *are* filesystem folders inside the project |
 | Assets | Downloaded from Immich **when added**, and **converted on import**: every photo becomes a JPEG, every video an MP4 |
@@ -63,7 +63,8 @@ stamps the git commit into the version shown in Settings and About.
 ```
 Lake Trip 2026.gallery/        ← on the network drive
   gallery.json                 ← source of truth for text, order, Immich links
-  .lock                        ← present while someone is editing
+  .lock                        ← short-lived gallery / filesystem transaction
+  .locks/                      ← one lease per picture open in Captions
   Day 1/
     IMG_0412.jpg
     IMG_0415.mp4
@@ -134,8 +135,10 @@ Saved atomically: write `gallery.json.tmp`, sync it, then rename over the
 original. On macOS a sync is a full sync (`F_FULLFSYNC`), which network
 drives (SMB, NFS) refuse with "Operation not supported" (os error 45); there
 the app falls back to a plain `fsync` (`project::sync`). The same goes for
-the lock file and downloads. `PLAKKARD_NETWORK_DIR=/Volumes/share cargo test
--- --ignored network` tries it on a real share.
+the lock file and downloads. Project creation/save/open/lock coverage runs in
+a temporary directory by default; `PLAKKARD_NETWORK_DIR=/Volumes/share
+devbox run cargo test project::tests::creates_saves_reopens_project_and_lock
+-- --nocapture` runs the same operations on a real share.
 
 At startup the last project is reopened if its `gallery.json` answers within
 a few seconds. If not (the drive isn't connected yet), the welcome screen
@@ -154,28 +157,35 @@ scans the project and:
 
 ## Locking
 
-- Opening a project for editing creates `.lock` with exclusive-create
-  semantics (`OpenOptions::create_new`), containing
-  `{ user, host, pid, acquiredAt, heartbeatAt }`.
-- The holder refreshes `heartbeatAt` about every 30 s.
-- Edits are saved about 2 s after the last change, and when the window is
-  closed (the lock is released then too). If that save fails, the window stays
-  open with the error; closing again quits without saving.
-- Quitting some other way (on macOS from the Dock, at logout or shutdown,
-  where AppKit ends the process with `exit`) skips that, so at most the last
-  2 s of typing is lost; the lock is still released, by an `atexit` handler.
-  On Windows, sign-out and shutdown close the window properly instead.
-- Anyone else gets a read-only view showing who holds the lock.
-- A lock whose heartbeat is older than a few minutes is **stale**; the app
-  offers to break it (with confirmation).
-- A lock left by **your own** user on **this** machine whose process no longer
-  runs (a crash, or the app being killed) is reclaimed silently on open. Locks from other machines are never judged this way: we
-  can't see their processes.
+- `.locks/<stable-key-hash>.lock` is created with exclusive-create semantics
+  when a picture is open in Captions. Its key is the project-relative media
+  path; the lease is kept until the picture closes or any save depending on it
+  finishes. Different pictures can be edited in different app instances at
+  the same time; the same picture remains exclusive.
+- `.lock` is a short-lived project transaction lock. Picture-lock creation,
+  gallery read/merge/write, filename changes, and filesystem organization
+  acquire it so a transaction cannot race with a new picture lease. Imports
+  hold it for the duration of their file writes after checking that no other
+  editor has a picture open.
+- Gallery saves reload `gallery.json` inside the transaction and merge only
+  fields changed by that editor. A conflicting change to the same field is
+  rejected rather than overwriting the other editor's work. Removing or
+  reorganizing files is refused while another editor has a picture open.
+- Lock files contain `{ user, host, pid, acquiredAt, heartbeatAt }`; holders
+  refresh `heartbeatAt` about every 30 s. A lock whose heartbeat is older than
+  a few minutes is **stale** and can be broken with confirmation when opening
+  that picture. A lock left by this user's process on this machine is
+  reclaimed silently; locks from other machines are never judged this way.
+- Edits are saved about 2 s after the last change. Closing and quitting wait
+  for pending saves; if saving fails, changes remain retryable and the picture
+  lease stays held. The lease is released on tab switch or close once pending
+  writes finish. On macOS an `atexit` handler releases leases if AppKit exits
+  without Rust destructors; Windows closes the window properly.
+- All collaborators must use a version that understands `.locks`. Older
+  versions only honor `.lock` and can edit a picture despite its item lease.
 - The last open project is remembered in the user's settings and reopened at
   startup; closing a project yourself forgets it. An unreachable project
   (drive not mounted) is reported and still remembered.
-- The lock is released on close. Good enough for a small team taking turns,
-  not a concurrent-editing system.
 
 ## Adding assets from Immich
 

@@ -38,6 +38,7 @@ pub async fn connect(server_url: String, api_key: String) -> Result<Connected, S
 }
 
 /// Connects with the saved settings, if there are any.
+#[cfg(not(test))]
 pub fn connect_saved(settings: &Settings) -> Option<Task<Result<Connected, String>>> {
     let url = settings.server_url.clone()?;
     let key = settings::api_key(&url)?;

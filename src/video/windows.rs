@@ -627,6 +627,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn converts_and_thumbnails_a_generated_clip() {
+        let Some(tools) = tools_or_skip() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let (input, output) = (dir.path().join("in.mov"), dir.path().join("out.mp4"));
+        make_clip(
+            &tools,
+            &input,
+            &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-an"],
+        )
+        .await;
+
+        assert_eq!(convert(&input, &output).await.unwrap(), "remux");
+        for path in [&input, &output] {
+            let jpeg = frame_jpeg(path, 160).await.unwrap();
+            let image = image::load_from_memory(&jpeg).unwrap();
+            assert!(image.width() > 0 && image.height() > 0);
+            assert!(image.width() <= 160 && image.height() <= 160);
+        }
+    }
+
+    #[tokio::test]
     async fn converts_hevc_with_pcm_audio() {
         let Some(tools) = tools_or_skip() else { return };
         let dir = tempfile::tempdir().unwrap();
@@ -801,23 +822,41 @@ mod tests {
     }
 }
 
-/// Converts every file named in `PLAKKARD_CONVERT` (separated by `;`) next
-/// to itself as `<name>.win.mp4`, for checking quality by hand:
+/// Converts named files in `PLAKKARD_CONVERT` (separated by `;`) next to
+/// themselves as `<name>.win.mp4`, for checking quality by hand. Outputs
+/// must not already exist:
 /// `$env:PLAKKARD_CONVERT='a.mov;b.mov'; cargo test convert_by_hand -- --ignored --nocapture`
 #[cfg(test)]
 #[tokio::test]
 #[ignore]
 async fn convert_by_hand() {
-    for input in std::env::var("PLAKKARD_CONVERT")
-        .unwrap_or_default()
+    let paths = std::env::var("PLAKKARD_CONVERT")
+        .expect("set PLAKKARD_CONVERT to one or more clip paths separated by semicolons");
+    let clips: Vec<_> = paths
         .split(';')
-    {
-        let input = Path::new(input);
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(Path::new)
+        .collect();
+    assert!(!clips.is_empty(), "PLAKKARD_CONVERT contains no clip paths");
+    for input in clips {
+        assert!(input.is_file(), "clip does not exist: {}", input.display());
         let output = input.with_extension("win.mp4");
+        let thumbnail = input.with_extension("thumb.jpg");
+        assert!(
+            !output.exists(),
+            "refusing to overwrite {}",
+            output.display()
+        );
+        assert!(
+            !thumbnail.exists(),
+            "refusing to overwrite {}",
+            thumbnail.display()
+        );
         let started = std::time::Instant::now();
-        let how = convert(input, &output).await;
+        let how = convert(input, &output).await.unwrap();
         eprintln!("{}: {how:?} in {:.1?}", input.display(), started.elapsed());
         let jpeg = frame_jpeg(input, 640).await.unwrap();
-        std::fs::write(input.with_extension("thumb.jpg"), jpeg).unwrap();
+        std::fs::write(thumbnail, jpeg).unwrap();
     }
 }

@@ -23,7 +23,7 @@ use iced::{Element, Length, Subscription, Task, Theme};
 
 use crate::immich::Asset;
 use crate::import::{self, Imported};
-use crate::project::{Project, lock};
+use crate::project::{GalleryFile, Project, lock};
 use crate::settings::Settings;
 use connection::{Connected, ConnectionView};
 use menu::{Command, Event};
@@ -132,6 +132,8 @@ enum Message {
     /// The recent project's folder was checked before opening it (`Err` if
     /// unreachable).
     RecentChecked(PathBuf, Result<(), String>),
+    ProjectOpened(Result<(Project, GalleryFile), String>),
+    ProjectCreated(Result<Project, String>),
     /// Try the last gallery again (its drive may be connected now).
     RetryReopen,
     /// Stop offering the last gallery.
@@ -149,7 +151,16 @@ enum Message {
 impl App {
     fn new() -> (Self, Task<Message>) {
         let settings = Settings::load();
-        let task = connection::connect_saved(&settings)
+        let saved_connection: Option<Task<Result<Connected, String>>>;
+        #[cfg(not(test))]
+        {
+            saved_connection = connection::connect_saved(&settings);
+        }
+        #[cfg(test)]
+        {
+            saved_connection = None;
+        }
+        let task = saved_connection
             .map(|t| t.map(Message::SavedConnection))
             .unwrap_or_else(Task::none);
         let reopen = settings
@@ -197,11 +208,18 @@ impl App {
             _ => None,
         });
         let heartbeat = match &self.screen {
-            Screen::Project(view) => Subscription::batch([
-                iced::time::every(lock::HEARTBEAT_INTERVAL)
-                    .map(|_| Message::Project(project_view::Message::Tick)),
-                view.subscription().map(Message::Project),
-            ]),
+            Screen::Project(view) => {
+                let interval = if view.retrying_picture_lock() {
+                    Duration::from_secs(1)
+                } else {
+                    lock::HEARTBEAT_INTERVAL
+                };
+                Subscription::batch([
+                    iced::time::every(interval)
+                        .map(|_| Message::Project(project_view::Message::Tick)),
+                    view.subscription().map(Message::Project),
+                ])
+            }
             Screen::Welcome { .. } => Subscription::none(),
         };
         let menu = menu::events().map(|e| match e {
@@ -248,7 +266,7 @@ impl App {
             Command::Quit => self.update(Message::CloseRequested),
             Command::NewProject => {
                 if matches!(self.screen, Screen::Project(_)) {
-                    let _ = self.update_project(P::Close);
+                    return self.update_project(P::Close);
                 }
                 if !matches!(self.screen, Screen::Welcome { .. }) {
                     return Task::none(); // couldn't save; the error says so
@@ -304,16 +322,16 @@ impl App {
                 }
             }
             Message::CloseRequested => {
-                if let Screen::Project(view) = &mut self.screen
-                    && !self.close_anyway
-                    && let Err(e) = view.save_if_dirty()
-                {
-                    self.close_anyway = true;
-                    self.error = Some(format!(
-                        "Couldn't save your changes: {e}\n\
-                         Close the window again to quit without saving them."
-                    ));
-                    return Task::none();
+                if let Screen::Project(view) = &mut self.screen {
+                    if view.is_saving() {
+                        if let Some(task) = view.defer_quit() {
+                            return task.map(Message::Project);
+                        }
+                    } else if !self.close_anyway
+                        && let Some(task) = view.defer_quit()
+                    {
+                        return task.map(Message::Project);
+                    }
                 }
                 // Drop the project before exiting: that releases the edit lock.
                 // It stays remembered, so it reopens next time.
@@ -402,10 +420,16 @@ impl App {
                     return Task::none();
                 };
                 let title = new_title.trim().to_string();
-                match Project::create(&path, &title) {
-                    Ok(project) => return self.show_project(project),
-                    Err(e) => self.error = Some(e.to_string()),
-                }
+                return Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            Project::create(&path, &title).map_err(|e| e.to_string())
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    },
+                    Message::ProjectCreated,
+                );
             }
             Message::OpenProject => {
                 return Task::perform(
@@ -429,8 +453,8 @@ impl App {
                 }
                 // Keep remembering it on failure: the drive may just not be
                 // connected yet. The welcome screen offers to try again.
-                match result.and_then(|()| Project::open(&path).map_err(|e| e.to_string())) {
-                    Ok((project, _report)) => return self.show_project(project),
+                match result {
+                    Ok(()) => return self.open_at(path),
                     Err(e) => {
                         if let Screen::Welcome { last, .. } = &mut self.screen {
                             *last = Some(LastProject {
@@ -442,6 +466,26 @@ impl App {
                 }
             }
             Message::OpenRecentProject(path) => return open_recent(path),
+            Message::ProjectOpened(result) => match result {
+                Ok((project, persisted_gallery)) => {
+                    return self.show_project(project, Some(persisted_gallery));
+                }
+                Err(e) => self.error = Some(e),
+            },
+            Message::ProjectCreated(result) => match result {
+                Ok(project) => return self.show_project(project, None),
+                Err(e) => self.error = Some(e),
+            },
+            Message::Project(project_view::Message::OpenAfterSave(path)) => {
+                return self.open_at(path);
+            }
+            Message::Project(project_view::Message::QuitAfterSave) => {
+                self.screen = Screen::Welcome {
+                    new_title: String::new(),
+                    last: None,
+                };
+                return iced::exit();
+            }
             Message::RecentChecked(path, result) => match result {
                 Ok(()) => return self.open_at(path),
                 Err(e) => {
@@ -511,7 +555,18 @@ impl App {
                         picker.set_in_gallery(view.asset_ids());
                     }
                     // Thumbnails for what just arrived.
-                    return view.load_pictures().map(Message::Project);
+                    let load = view.load_pictures().map(Message::Project);
+                    let save = if view.importing() {
+                        Task::none()
+                    } else {
+                        view.update(project_view::Message::Save)
+                            .map(|task| task.map(Message::Project))
+                            .unwrap_or_else(|e| {
+                                self.error = Some(e);
+                                Task::none()
+                            })
+                    };
+                    return Task::batch([load, save]);
                 }
             }
 
@@ -526,9 +581,8 @@ impl App {
         };
         match msg {
             project_view::Message::Close => {
-                if let Err(e) = view.save_if_dirty() {
-                    self.error = Some(format!("Couldn't save before closing: {e}"));
-                    return Task::none();
+                if let Some(task) = view.defer_close() {
+                    return task.map(Message::Project);
                 }
                 // Closing on purpose means "don't bring this back next time".
                 self.remember_project(None);
@@ -544,11 +598,30 @@ impl App {
                 return self.update(Message::ShowConnection);
             }
             project_view::Message::Picker(msg) => return self.update_picker(msg),
-            msg => match view.update(msg) {
-                // Showing the Immich tab may need its picker made.
-                Ok(task) => return Task::batch([task.map(Message::Project), self.ensure_picker()]),
-                Err(e) => self.error = Some(e),
-            },
+            msg => {
+                let save_finished = matches!(&msg, project_view::Message::SaveFinished(_));
+                let quitting_after_save = save_finished && view.will_quit_after_save();
+                match view.update(msg) {
+                    // Showing the Immich tab may need its picker made.
+                    Ok(task) => {
+                        if save_finished && !view.is_saving() && !view.needs_save() {
+                            self.close_anyway = false;
+                        }
+                        return Task::batch([task.map(Message::Project), self.ensure_picker()]);
+                    }
+                    Err(e) => {
+                        if quitting_after_save {
+                            self.close_anyway = true;
+                            self.error = Some(format!(
+                                "Couldn't save your changes: {e}\n\
+                                 Close the window again to quit without saving them."
+                            ));
+                        } else {
+                            self.error = Some(e);
+                        }
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -604,11 +677,25 @@ impl App {
         let (assets, skipped): (Vec<Asset>, Vec<Asset>) =
             assets.into_iter().partition(|a| !existing.contains(&a.id));
         let skipped = skipped.into_iter().map(|a| a.original_file_name).collect();
-        view.begin_import(assets.len(), skipped);
         if assets.is_empty() {
+            view.begin_import(0, skipped);
             self.error = view.finish_import();
-            return Task::none();
+            return view
+                .update(project_view::Message::Save)
+                .map(|task| task.map(Message::Project))
+                .unwrap_or_else(|e| {
+                    self.error = Some(e);
+                    Task::none()
+                });
         }
+        let import_transaction = match view.begin_import_transaction() {
+            Ok(transaction) => std::sync::Arc::new(transaction),
+            Err(error) => {
+                self.error = Some(error);
+                return Task::none();
+            }
+        };
+        view.begin_import(assets.len(), skipped);
 
         let folder = view.current_folder().to_string();
         let dest_dir = view.project().path_of(&folder);
@@ -620,10 +707,12 @@ impl App {
                 let client = client.clone();
                 let dest_dir = dest_dir.clone();
                 let user = user.clone();
+                let transaction = import_transaction.clone();
                 async move {
                     let result = import::import_asset(&client, &asset, &dest_dir, &user)
                         .await
                         .map_err(|e| e.to_string());
+                    drop(transaction);
                     (asset.original_file_name, result)
                 }
             })
@@ -642,27 +731,50 @@ impl App {
             if view.project().root == path {
                 return Task::none(); // already open
             }
-            // Opening another project closes this one.
-            if let Err(e) = view.save_if_dirty() {
-                self.error = Some(format!("Couldn't save before opening another: {e}"));
-                return Task::none();
+            if let Some(task) = view.defer_open(path.clone()) {
+                return task.map(Message::Project);
             }
         }
-        match Project::open(&path) {
-            Ok((project, _report)) => self.show_project(project),
-            Err(e) => {
-                self.error = Some(e.to_string());
-                Task::none()
-            }
-        }
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let _transaction = lock::ProjectLock::acquire(&path)
+                        .map_err(|e| format!("Couldn't take the project lock: {e}"))?;
+                    let (project, report) = Project::open(&path).map_err(|e| e.to_string())?;
+                    if report.changed {
+                        project
+                            .save()
+                            .map_err(|e| format!("Couldn't save reconciled gallery: {e}"))?;
+                    }
+                    let persisted = project.gallery.clone();
+                    Ok((project, persisted))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            },
+            Message::ProjectOpened,
+        )
     }
 
-    fn show_project(&mut self, project: Project) -> Task<Message> {
+    fn show_project(
+        &mut self,
+        project: Project,
+        persisted_gallery: Option<GalleryFile>,
+    ) -> Task<Message> {
         self.remember_project(Some(&project.root));
         self.picker = None;
         let (mut view, error) = ProjectView::new(project);
         view.set_window_size(self.window_size);
-        let task = view.load_pictures().map(Message::Project);
+        if let Some(gallery) = persisted_gallery {
+            view.set_saved_gallery(gallery);
+        }
+        let task = view
+            .update(project_view::Message::Save)
+            .map(|task| task.map(Message::Project))
+            .unwrap_or_else(|e| {
+                self.error = Some(e);
+                Task::none()
+            });
         self.error = error;
         self.screen = Screen::Project(Box::new(view));
         task

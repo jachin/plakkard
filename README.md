@@ -171,7 +171,8 @@ when it's out of date with `Cargo.lock` (`devbox run licenses`).
 ## Status
 
 - [x] Project folders and `gallery.json` (create, open, atomic save, reconcile with disk)
-- [x] Single-editor lock with heartbeat, read-only view, break stale lock
+- [x] Picture-level edit locks and short project transactions, with heartbeat
+  and stale-lock recovery
 - [x] Reopen the last project at startup (Try again when its drive isn't connected yet)
 - [x] Projects on network drives (SMB/NFS)
 - [x] UI: folder tree, ordered contents with move up/down, caption/description editor

@@ -1,6 +1,6 @@
 //! The main editing screen for an open project.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use futures_util::StreamExt;
@@ -17,7 +17,7 @@ const SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 use crate::import::Imported;
 use crate::project::lock::{self, LockError, LockInfo, ProjectLock};
-use crate::project::{Item, Project, ProjectError, REMOVED_DIR, is_within, join_key};
+use crate::project::{GalleryFile, Item, Project, REMOVED_DIR, is_within, join_key};
 use crate::settings::Settings;
 use crate::thumbs::{self, Size};
 
@@ -89,21 +89,50 @@ pub enum Message {
     Save,
     /// The save delay after edit number `.0` has passed.
     SaveDue(u64),
+    /// A background gallery write finished.
+    SaveFinished(Result<Box<SaveOutcome>, String>),
+    WaitingTick,
     Tick,
     BreakLock,
     BreakLockConfirmed(bool),
     // Handled by the parent:
     Close,
+    OpenAfterSave(PathBuf),
+    QuitAfterSave,
     ImmichSettings,
     /// The Immich tab, whose picker the parent owns.
     Picker(super::picker::Message),
 }
 
-enum LockState {
-    /// We hold the lock and may edit.
-    Held(ProjectLock),
-    /// Someone else holds it (or it can't be read): read-only.
-    ReadOnly(Option<LockInfo>),
+#[derive(Debug, Clone)]
+pub struct SaveOutcome {
+    project: Project,
+    persisted_gallery: GalleryFile,
+    renamed: Vec<(String, String)>,
+    checked_dates: HashSet<String>,
+    naming_error: Option<String>,
+    save_error: Option<String>,
+}
+
+struct SaveFlight {
+    revision: u64,
+    baseline: GalleryFile,
+    spare_current: bool,
+}
+
+#[derive(Clone)]
+enum Navigation {
+    Tab(Tab),
+    Step { delta: isize, extend: bool },
+    Open(String),
+    Focus(Field),
+}
+
+#[derive(Clone)]
+enum AfterSave {
+    Close,
+    Open(PathBuf),
+    Quit,
 }
 
 struct ImportProgress {
@@ -167,7 +196,11 @@ struct RemoveDialog {
 
 pub struct ProjectView {
     project: Project,
-    lock: LockState,
+    /// Last gallery snapshot known to be persisted (before local unsaved edits).
+    saved_gallery: GalleryFile,
+    picture_locks: HashMap<String, ProjectLock>,
+    blocked_picture: Option<(String, Option<LockInfo>)>,
+    blocked_transaction: bool,
     folder: String,
     /// The current card: the one the caption editor shows and the arrow keys
     /// move from. Always part of `selection` when there is one.
@@ -197,6 +230,11 @@ pub struct ProjectView {
     dirty: bool,
     /// Counts edits, so a delayed save only runs if no edit came after it.
     edits: u64,
+    save_flight: Option<SaveFlight>,
+    pending_navigation: VecDeque<Navigation>,
+    after_save: Option<AfterSave>,
+    waiting: bool,
+    waiting_frame: usize,
     new_folder_name: String,
     importing: Option<ImportProgress>,
     tab: Tab,
@@ -216,19 +254,13 @@ impl ProjectView {
     /// Wraps an opened project, taking the edit lock if it's free.
     /// Returns the view plus a non-fatal error to show, if any.
     pub fn new(project: Project) -> (Self, Option<String>) {
-        let mut error = None;
-        let lock = match ProjectLock::acquire(&project.root) {
-            Ok(lock) => LockState::Held(lock),
-            Err(LockError::Held(info)) => LockState::ReadOnly(Some(info)),
-            Err(LockError::Unreadable(_)) => LockState::ReadOnly(None),
-            Err(LockError::Io(e)) => {
-                error = Some(format!("Couldn't take the edit lock: {e}"));
-                LockState::ReadOnly(None)
-            }
-        };
-        let mut view = Self {
+        let saved_gallery = project.gallery.clone();
+        let view = Self {
             project,
-            lock,
+            saved_gallery,
+            picture_locks: HashMap::new(),
+            blocked_picture: None,
+            blocked_transaction: false,
             folder: String::new(),
             item: None,
             selection: Vec::new(),
@@ -248,6 +280,11 @@ impl ProjectView {
             description: text_editor::Content::new(),
             dirty: false,
             edits: 0,
+            save_flight: None,
+            pending_navigation: VecDeque::new(),
+            after_save: None,
+            waiting: false,
+            waiting_frame: 0,
             new_folder_name: String::new(),
             importing: None,
             tab: Tab::Organize,
@@ -259,11 +296,11 @@ impl ProjectView {
             grid_viewport: None,
             list_viewport: None,
         };
-        // Opening reconciles with disk; persist that if we're the editor.
-        if let Err(e) = view.persist_if_editable() {
-            error = Some(e);
-        }
-        (view, error)
+        (view, None)
+    }
+
+    pub fn set_saved_gallery(&mut self, gallery: GalleryFile) {
+        self.saved_gallery = gallery;
     }
 
     pub fn title(&self) -> String {
@@ -273,7 +310,10 @@ impl ProjectView {
     }
 
     pub fn editable(&self) -> bool {
-        matches!(self.lock, LockState::Held(_))
+        self.tab != Tab::Captions
+            || self
+                .selected_picture()
+                .is_none_or(|key| self.picture_locks.contains_key(key))
     }
 
     /// What the menu bar needs to know (see [`super::menu::enabled`]).
@@ -303,9 +343,10 @@ impl ProjectView {
     /// The Settings pane's "Name files after their captions". Turned on, the
     /// files are renamed at the next save.
     pub fn set_name_files(&mut self, on: bool) {
+        let changed = self.name_files != on;
         self.name_files = on;
-        if on && self.editable() {
-            self.dirty = true;
+        if changed && self.editable() {
+            self.touch();
         }
     }
 
@@ -315,6 +356,10 @@ impl ProjectView {
 
     pub fn importing(&self) -> bool {
         self.importing.is_some()
+    }
+
+    pub fn retrying_picture_lock(&self) -> bool {
+        self.blocked_picture.is_some()
     }
 
     /// Every folder, for choosing one, and the current one among them.
@@ -355,7 +400,7 @@ impl ProjectView {
                 self.project.gallery.immich = Some(crate::project::gallery::ImmichServer {
                     server_url: server_url.to_string(),
                 });
-                self.dirty = true;
+                self.touch();
                 Ok(())
             }
         }
@@ -373,40 +418,44 @@ impl ProjectView {
         super::taskbar::progress(0, total);
     }
 
-    /// Records one finished import. When the last one finishes, saves and
-    /// returns a summary of failures, if any.
+    /// Records one finished import. When the last one finishes, returns a
+    /// summary of failures, if any.
     pub fn import_finished(
         &mut self,
         folder: &str,
         name: String,
         result: Result<Imported, String>,
     ) -> Option<String> {
-        let progress = self.importing.as_mut()?;
-        progress.done += 1;
-        match result {
-            Ok(imported) => {
-                self.project
-                    .add_item(folder, &imported.file_name, imported.item);
-                self.dirty = true;
+        let changed = result.is_ok();
+        let finished = {
+            let progress = self.importing.as_mut()?;
+            progress.done += 1;
+            match result {
+                Ok(imported) => {
+                    self.project
+                        .add_item(folder, &imported.file_name, imported.item);
+                }
+                Err(e) => progress.failures.push((name, e)),
             }
-            Err(e) => progress.failures.push((name, e)),
+            progress.done == progress.total
+        };
+        if changed {
+            self.touch();
         }
-        if progress.done < progress.total {
+        if !finished {
+            let progress = self.importing.as_ref()?;
             super::taskbar::progress(progress.done, progress.total);
             return None;
         }
         self.finish_import()
     }
 
-    /// Ends the import (also used when everything was skipped), saving and
-    /// returning a summary if there's anything to report.
+    /// Ends the import (also used when everything was skipped), returning a
+    /// summary if there's anything to report.
     pub fn finish_import(&mut self) -> Option<String> {
         let progress = self.importing.take()?;
         super::taskbar::clear();
         let mut summary = Vec::new();
-        if let Err(e) = self.autosave() {
-            summary.push(format!("Saving the gallery failed: {e}"));
-        }
         summary.extend(crate::import::summarize(
             progress.total,
             &progress.skipped,
@@ -423,7 +472,8 @@ impl ProjectView {
 
     pub fn update(&mut self, message: Message) -> Result<Task<Message>, String> {
         let edits_before = self.edits;
-        let handled = self.handle(message);
+        let handled = self.handle(message)?;
+        self.sync_picture_locks()?;
         // The video stops when its picture is no longer the one shown.
         if self
             .video
@@ -432,7 +482,7 @@ impl ProjectView {
         {
             self.video = None;
         }
-        let task = Task::batch([handled?, self.load_pictures()]);
+        let task = Task::batch([handled, self.load_pictures()]);
         if self.edits == edits_before {
             return Ok(task);
         }
@@ -444,8 +494,20 @@ impl ProjectView {
     }
 
     fn handle(&mut self, message: Message) -> Result<Task<Message>, String> {
+        if self.save_flight.is_some()
+            && matches!(
+                &message,
+                Message::MoveToFolder(_)
+                    | Message::CreateFolder
+                    | Message::RemoveConfirmed(true)
+                    | Message::RenameConfirmed(true)
+                    | Message::BreakLockConfirmed(true)
+            )
+        {
+            return Ok(Task::none());
+        }
         match message {
-            Message::ShowTab(tab) => return Ok(self.show_tab(tab)),
+            Message::ShowTab(tab) => return Ok(self.navigate_tab(tab)),
             Message::Shortcut(shortcut) => return Ok(self.on_shortcut(shortcut)),
             Message::SelectFolder(key) => {
                 self.folder = key;
@@ -524,8 +586,8 @@ impl ProjectView {
                     self.drop_target = None;
                 }
             }
-            Message::Open(key) => return Ok(self.open(key)),
-            Message::Step(delta) => return Ok(self.step(delta, false)),
+            Message::Open(key) => return Ok(self.navigate_open(key)),
+            Message::Step(delta) => return Ok(self.navigate_step(delta, false)),
             Message::MoveSelected(delta) => return Ok(self.move_selected(delta)),
             Message::Remove => return self.request_remove(),
             Message::RemoveDontAsk(checked) => {
@@ -534,7 +596,7 @@ impl ProjectView {
                 }
             }
             Message::RemoveConfirmed(yes) => return self.confirm_remove(yes),
-            Message::CaptionSubmitted => return Ok(self.step(1, false)),
+            Message::CaptionSubmitted => return Ok(self.navigate_step(1, false)),
             Message::Key(key, modifiers) => {
                 self.modifiers = modifiers;
                 return self.on_key(key, modifiers);
@@ -599,130 +661,394 @@ impl ProjectView {
             Message::NewFolderNameChanged(n) => self.new_folder_name = n,
             Message::CreateFolder if self.editable() => {
                 let name = std::mem::take(&mut self.new_folder_name);
+                let _transaction = self.begin_organization()?;
                 self.project
                     .create_folder(&self.folder, &name)
                     .map_err(|e| format!("Couldn't create folder {name:?}: {e}"))?;
                 self.touch();
             }
-            Message::Save => self
-                .save_if_dirty()
-                .map_err(|e| format!("Save failed: {e}"))?,
-            Message::SaveDue(edit) if edit == self.edits => self
-                .autosave()
-                .map_err(|e| format!("Autosave failed: {e}"))?,
-            Message::Tick => self.tick()?,
+            Message::Save => return Ok(self.start_save(false)),
+            Message::SaveDue(edit) if edit == self.edits => {
+                return Ok(self.start_save(true));
+            }
+            Message::SaveFinished(result) => return self.finish_save(result),
+            Message::WaitingTick => {
+                self.waiting_frame = self.waiting_frame.wrapping_add(1);
+                return Ok(if self.waiting {
+                    waiting_animation()
+                } else {
+                    Task::none()
+                });
+            }
+            Message::Tick => return self.tick(),
             Message::BreakLock => {
-                let holder = match &self.lock {
-                    LockState::ReadOnly(Some(info)) => format!("{} on {}", info.user, info.host),
-                    _ => "an unknown user".into(),
+                let holder = self
+                    .blocked_picture
+                    .as_ref()
+                    .and_then(|(_, info)| info.as_ref())
+                    .map(|info| format!("{} on {}", info.user, info.host))
+                    .unwrap_or_else(|| "an unknown user".into());
+                let (title, description) = if self.blocked_transaction {
+                    (
+                        "Break project transaction lock?",
+                        format!(
+                            "A project transaction is held by {holder}. Only break it if you're sure the other editor is no longer working."
+                        ),
+                    )
+                } else {
+                    (
+                        "Break picture lock?",
+                        format!(
+                            "This picture is open for editing by {holder}. Only break the lock if you're sure they are no longer editing — otherwise one of you will lose changes."
+                        ),
+                    )
                 };
                 return Ok(Task::perform(
                     rfd::AsyncMessageDialog::new()
                         .set_level(rfd::MessageLevel::Warning)
-                        .set_title("Break lock?")
-                        .set_description(format!(
-                            "This project is locked by {holder}. Only break the lock if you're sure \
-                             they are no longer editing — otherwise one of you will lose changes."
-                        ))
+                        .set_title(title)
+                        .set_description(description)
                         .set_buttons(rfd::MessageButtons::YesNo)
                         .show(),
                     |r| Message::BreakLockConfirmed(r == rfd::MessageDialogResult::Yes),
                 ));
             }
             Message::BreakLockConfirmed(true) => {
-                lock::break_lock(&self.project.root).map_err(|e| e.to_string())?;
-                self.reopen()?;
+                if let Some((key, info)) = self.blocked_picture.clone() {
+                    if self.blocked_transaction {
+                        lock::break_project_lock_if_holder(&self.project.root, info.as_ref())
+                            .map_err(|e| format!("Couldn't break the project lock: {e}"))?;
+                    } else {
+                        let _transaction = ProjectLock::acquire(&self.project.root)
+                            .map_err(|e| format!("Couldn't take the project lock: {e}"))?;
+                        lock::break_item_lock_if_holder(&self.project.root, &key, info.as_ref())
+                            .map_err(|e| format!("Couldn't break the picture lock: {e}"))?;
+                    }
+                    self.blocked_picture = None;
+                    self.blocked_transaction = false;
+                }
             }
             _ => {}
         }
         Ok(Task::none())
     }
 
-    fn tick(&mut self) -> Result<(), String> {
-        match &mut self.lock {
-            LockState::Held(lock) => match lock.heartbeat() {
-                Ok(()) => self.autosave().map_err(|e| format!("Autosave failed: {e}")),
-                Err(e) => {
-                    let msg = format!(
-                        "Lost the edit lock ({e}). The project is now read-only; \
-                         unsaved changes were not written."
-                    );
-                    let info = match e {
-                        LockError::Held(info) => Some(info),
-                        _ => None,
-                    };
-                    self.lock = LockState::ReadOnly(info);
-                    Err(msg)
+    fn tick(&mut self) -> Result<Task<Message>, String> {
+        if lock::is_rekeying() {
+            return Ok(Task::none());
+        }
+        let mut lost = Vec::new();
+        for (key, lock) in &mut self.picture_locks {
+            if let Err(error) = lock.heartbeat() {
+                let info = match error {
+                    LockError::Held(info) => Some(info),
+                    _ => None,
+                };
+                lost.push((key.clone(), info));
+            }
+        }
+        for (key, info) in lost {
+            self.picture_locks.remove(&key);
+            if self.tab == Tab::Captions && self.selected_picture() == Some(&key) {
+                self.blocked_picture = Some((key, info));
+            }
+        }
+        self.sync_picture_locks()?;
+        Ok(self.start_save(true))
+    }
+
+    fn sync_picture_locks(&mut self) -> Result<(), String> {
+        let desired = if self.tab == Tab::Captions {
+            self.selected_picture().cloned()
+        } else {
+            None
+        };
+        if self
+            .blocked_picture
+            .as_ref()
+            .is_some_and(|(key, _)| Some(key) != desired.as_ref())
+        {
+            self.blocked_picture = None;
+            self.blocked_transaction = false;
+        }
+
+        let keep_all = self.dirty || self.save_flight.is_some();
+        self.picture_locks
+            .retain(|key, _| keep_all || Some(key) == desired.as_ref());
+
+        if let Some(key) = desired
+            && !self.picture_locks.contains_key(&key)
+        {
+            match ProjectLock::acquire_item(&self.project.root, &key) {
+                Ok(lock) => {
+                    self.picture_locks.insert(key, lock);
+                    self.blocked_picture = None;
+                    self.blocked_transaction = false;
                 }
+                Err(LockError::Held(info)) => {
+                    self.blocked_picture = Some((key, Some(info)));
+                    self.blocked_transaction = false;
+                }
+                Err(LockError::TransactionHeld(info)) => {
+                    self.blocked_picture = Some((key, Some(info)));
+                    self.blocked_transaction = true;
+                }
+                Err(LockError::TransactionUnreadable(_)) => {
+                    self.blocked_picture = Some((key, None));
+                    self.blocked_transaction = true;
+                }
+                Err(LockError::Unreadable(_)) => {
+                    self.blocked_picture = Some((key, None));
+                    self.blocked_transaction = false;
+                }
+                Err(LockError::Io(error)) => {
+                    self.blocked_picture = Some((key, None));
+                    self.blocked_transaction = false;
+                    return Err(format!("Couldn't take the picture lock: {error}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_organization(&self) -> Result<ProjectLock, String> {
+        if !self.picture_locks.is_empty() {
+            return Err("Finish caption editing and saving before reorganizing pictures.".into());
+        }
+        let transaction = ProjectLock::acquire(&self.project.root)
+            .map_err(|e| format!("Couldn't take the project lock: {e}"))?;
+        if lock::has_item_locks_except(&self.project.root, &[])
+            .map_err(|e| format!("Couldn't check picture locks: {e}"))?
+        {
+            return Err("Can't reorganize while another editor has a picture open.".into());
+        }
+        Ok(transaction)
+    }
+
+    pub fn begin_import_transaction(&self) -> Result<ProjectLock, String> {
+        self.begin_organization()
+    }
+
+    fn persist_if_editable(&mut self) -> Result<(), String> {
+        self.project
+            .save()
+            .map_err(|e| format!("Save failed: {e}"))?;
+        self.saved_gallery = self.project.gallery.clone();
+        Ok(())
+    }
+
+    fn start_save(&mut self, spare_current: bool) -> Task<Message> {
+        if self.save_flight.is_some() || !self.dirty {
+            return Task::none();
+        }
+        let revision = self.edits;
+        let baseline = self.project.gallery.clone();
+        let save_baseline = self.saved_gallery.clone();
+        let project = self.project.snapshot();
+        let keep = self
+            .item
+            .clone()
+            .filter(|_| spare_current && self.caption_edited);
+        let name_files = self.name_files;
+        let checked_dates = self.dates_checked.clone();
+        let held_locks: Vec<(String, LockInfo)> = self
+            .picture_locks
+            .iter()
+            .map(|(key, lock)| (key.clone(), lock.info().clone()))
+            .collect();
+        self.save_flight = Some(SaveFlight {
+            revision,
+            baseline,
+            spare_current,
+        });
+        let write = Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    save_project(
+                        project,
+                        save_baseline,
+                        name_files,
+                        keep,
+                        checked_dates,
+                        held_locks,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|result| result)
             },
-            LockState::ReadOnly(info) => {
-                // Refresh, so a released or stale lock is noticed.
-                match lock::read(&self.project.root) {
-                    Ok(None) => self.reopen()?,
-                    Ok(Some(current)) => *info = Some(current),
-                    Err(_) => *info = None,
+            |result| Message::SaveFinished(result.map(Box::new)),
+        );
+        if self.waiting {
+            Task::batch([write, waiting_animation()])
+        } else {
+            write
+        }
+    }
+
+    fn finish_save(
+        &mut self,
+        result: Result<Box<SaveOutcome>, String>,
+    ) -> Result<Task<Message>, String> {
+        let Some(flight) = self.save_flight.take() else {
+            return Ok(Task::none());
+        };
+        let outcome = match result {
+            Ok(outcome) => *outcome,
+            Err(error) => {
+                self.dirty = true;
+                self.pending_navigation.clear();
+                self.after_save = None;
+                self.waiting = false;
+                return Err(format!("Save failed: {error}"));
+            }
+        };
+
+        let current = &self.project.gallery;
+        let baseline = &flight.baseline;
+        self.saved_gallery = outcome.persisted_gallery.clone();
+        let mut gallery = outcome.project.gallery.clone();
+        for key in baseline.items.keys().chain(current.items.keys()) {
+            match (baseline.items.get(key), current.items.get(key)) {
+                (Some(before), Some(now)) if before != now => {
+                    gallery
+                        .items
+                        .insert(renamed_key(key, &outcome.renamed), now.clone());
                 }
-                Ok(())
+                (None, Some(now)) => {
+                    gallery
+                        .items
+                        .insert(renamed_key(key, &outcome.renamed), now.clone());
+                }
+                (Some(_), None) => {
+                    gallery.items.remove(&renamed_key(key, &outcome.renamed));
+                }
+                _ => {}
+            }
+        }
+        for key in baseline.folders.keys().chain(current.folders.keys()) {
+            match (baseline.folders.get(key), current.folders.get(key)) {
+                (Some(before), Some(now)) if before != now => {
+                    gallery.folders.insert(key.clone(), now.clone());
+                }
+                (None, Some(now)) => {
+                    gallery.folders.insert(key.clone(), now.clone());
+                }
+                (Some(_), None) => {
+                    gallery.folders.remove(key);
+                }
+                _ => {}
+            }
+        }
+        if baseline.title != current.title {
+            gallery.title.clone_from(&current.title);
+        }
+        if baseline.description != current.description {
+            gallery.description.clone_from(&current.description);
+        }
+        if baseline.immich != current.immich {
+            gallery.immich.clone_from(&current.immich);
+        }
+        self.project.gallery = gallery;
+        self.project.missing = outcome.project.missing;
+        self.dates_checked.extend(outcome.checked_dates);
+        for (old, new) in &outcome.renamed {
+            if let Some(mut lock) = self.picture_locks.remove(old) {
+                lock.retarget_item(&self.project.root, new);
+                self.picture_locks.insert(new.clone(), lock);
+            }
+        }
+        self.apply_renames(&outcome.renamed);
+
+        let failure = outcome
+            .naming_error
+            .map(|e| format!("Couldn't name files from captions: {e}"))
+            .or_else(|| outcome.save_error.map(|e| format!("Save failed: {e}")));
+        self.dirty = self.edits != flight.revision || failure.is_some();
+        if let Some(error) = failure {
+            self.pending_navigation.clear();
+            self.after_save = None;
+            self.waiting = false;
+            return Err(error);
+        }
+        if self.dirty {
+            return Ok(self.start_save(flight.spare_current));
+        }
+
+        if let Some(after) = self.after_save.take() {
+            self.pending_navigation.clear();
+            self.waiting = false;
+            return Ok(Task::done(match after {
+                AfterSave::Close => Message::Close,
+                AfterSave::Open(path) => Message::OpenAfterSave(path),
+                AfterSave::Quit => Message::QuitAfterSave,
+            }));
+        }
+        let navigation = std::mem::take(&mut self.pending_navigation);
+        self.waiting = false;
+        Ok(Task::batch(
+            navigation
+                .into_iter()
+                .map(|action| self.run_navigation(action)),
+        ))
+    }
+
+    fn apply_renames(&mut self, renamed: &[(String, String)]) {
+        let rekey = |key: &mut String| *key = renamed_key(key, renamed);
+        self.item.iter_mut().for_each(rekey);
+        self.anchor.iter_mut().for_each(rekey);
+        self.selection.iter_mut().for_each(rekey);
+        if let Some(drag) = &mut self.drag {
+            drag.collapse_to.iter_mut().for_each(rekey);
+        }
+        if let Some(dialog) = &mut self.remove_dialog {
+            dialog.keys.iter_mut().for_each(rekey);
+        }
+        if let Some((key, _)) = &mut self.preview {
+            rekey(key);
+        }
+        for (old, new) in renamed {
+            if let Some(thumb) = self.thumbs.remove(old) {
+                self.thumbs.insert(new.clone(), thumb);
+            }
+            if self.dates_checked.remove(old) {
+                self.dates_checked.insert(new.clone());
             }
         }
     }
 
-    /// Re-reads the project from disk and tries to take the lock.
-    fn reopen(&mut self) -> Result<(), String> {
-        let (project, _) = Project::open(&self.project.root).map_err(|e| e.to_string())?;
-        self.project = project;
-        self.lock = match ProjectLock::acquire(&self.project.root) {
-            Ok(lock) => LockState::Held(lock),
-            Err(LockError::Held(info)) => LockState::ReadOnly(Some(info)),
-            Err(_) => LockState::ReadOnly(None),
-        };
-        self.dirty = false;
-        if !self.project.is_folder(&self.folder) {
-            self.folder.clear();
+    fn defer_after_save(&mut self, after: AfterSave) -> Option<Task<Message>> {
+        if !self.dirty && self.save_flight.is_none() {
+            return None;
         }
-        let item = self.item.take();
-        self.select_item(item);
-        self.persist_if_editable()
+        self.after_save = Some(after);
+        self.pending_navigation.clear();
+        self.waiting = true;
+        Some(self.start_save(false))
     }
 
-    fn persist_if_editable(&mut self) -> Result<(), String> {
-        if self.editable() {
-            self.project
-                .save()
-                .map_err(|e| format!("Save failed: {e}"))?;
-        }
-        Ok(())
+    pub fn defer_close(&mut self) -> Option<Task<Message>> {
+        self.defer_after_save(AfterSave::Close)
     }
 
-    /// Saves now (Save, closing, quitting): files are renamed to match
-    /// their captions first, if that's on.
-    pub fn save_if_dirty(&mut self) -> Result<(), ProjectError> {
-        self.save(false)
+    pub fn defer_open(&mut self, path: PathBuf) -> Option<Task<Message>> {
+        self.defer_after_save(AfterSave::Open(path))
     }
 
-    /// A save the user didn't ask for: like [`Self::save_if_dirty`], but the
-    /// picture whose caption is being typed keeps its file name for now.
-    fn autosave(&mut self) -> Result<(), ProjectError> {
-        self.save(true)
+    pub fn defer_quit(&mut self) -> Option<Task<Message>> {
+        self.defer_after_save(AfterSave::Quit)
     }
 
-    fn save(&mut self, spare_current: bool) -> Result<(), ProjectError> {
-        if self.dirty && self.editable() {
-            let named = if self.name_files {
-                let keep = self
-                    .item
-                    .clone()
-                    .filter(|_| spare_current && self.caption_edited);
-                self.name_by_captions(keep.as_deref())
-            } else {
-                Ok(())
-            };
-            // Whatever was renamed is in the gallery, so save that either way.
-            self.project.save()?;
-            self.dirty = false;
-            named?;
-        }
-        Ok(())
+    pub fn is_saving(&self) -> bool {
+        self.save_flight.is_some()
+    }
+
+    pub fn needs_save(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn will_quit_after_save(&self) -> bool {
+        matches!(self.after_save.as_ref(), Some(AfterSave::Quit))
     }
 
     /// Selects just `key` (or nothing).
@@ -825,39 +1151,6 @@ impl ProjectView {
         Task::none()
     }
 
-    /// Renames files to match their captions, and follows the renames.
-    fn name_by_captions(&mut self, keep: Option<&str>) -> std::io::Result<()> {
-        self.fill_dates();
-        let mut renamed = Vec::new();
-        let result = self.project.name_by_captions(keep, &mut renamed);
-        for (old, new) in &renamed {
-            let fix = |k: &mut String| {
-                if k == old {
-                    *k = new.clone();
-                }
-            };
-            self.item.iter_mut().for_each(fix);
-            self.anchor.iter_mut().for_each(fix);
-            self.selection.iter_mut().for_each(fix);
-            if let Some(d) = &mut self.drag {
-                d.collapse_to.iter_mut().for_each(fix);
-            }
-            if let Some(r) = &mut self.remove_dialog {
-                r.keys.iter_mut().for_each(fix);
-            }
-            if let Some((k, _)) = &mut self.preview {
-                fix(k);
-            }
-            if let Some(thumb) = self.thumbs.remove(old) {
-                self.thumbs.insert(new.clone(), thumb);
-            }
-            if self.dates_checked.remove(old) {
-                self.dates_checked.insert(new.clone());
-            }
-        }
-        result
-    }
-
     /// Reads when each picture was taken from its file, for those that don't
     /// say yet (added by hand, or imported before dates were kept). Each file
     /// is read once.
@@ -874,7 +1167,7 @@ impl ProjectView {
             let taken = crate::metadata::read_taken_at(&self.project.path_of(&key));
             if let (Some(taken), Some(item)) = (taken, self.project.gallery.items.get_mut(&key)) {
                 item.taken_at = Some(taken);
-                self.dirty = true;
+                self.touch();
             }
             self.dates_checked.insert(key);
         }
@@ -1072,8 +1365,8 @@ impl ProjectView {
                 Some(key) => self.open(key),
                 None => Task::none(),
             },
-            (Tab::Captions, N::ArrowUp | N::ArrowLeft) => self.step(-1, more),
-            (Tab::Captions, N::ArrowDown | N::ArrowRight) => self.step(1, more),
+            (Tab::Captions, N::ArrowUp | N::ArrowLeft) => self.navigate_step(-1, more),
+            (Tab::Captions, N::ArrowDown | N::ArrowRight) => self.navigate_step(1, more),
             (Tab::Captions, N::Enter) if !more => operation::focus(caption_id()),
             (Tab::Captions, N::Space) if !more => {
                 self.play_pause()?;
@@ -1090,7 +1383,7 @@ impl ProjectView {
         match shortcut {
             Shortcut::MoveToFolder if self.tab == Tab::Immich => Task::none(),
             Shortcut::MoveToFolder => self.open_chooser(),
-            Shortcut::Tab(tab) => self.show_tab(tab),
+            Shortcut::Tab(tab) => self.navigate_tab(tab),
             Shortcut::Caption => self.focus_field(Field::Caption),
             Shortcut::Description => self.focus_field(Field::Description),
             Shortcut::SortByDate => self.sort_by_date(),
@@ -1104,6 +1397,15 @@ impl ProjectView {
     /// selected picture, switching to Captions first if needed (with the
     /// folder's first picture if no picture is selected).
     fn focus_field(&mut self, field: Field) -> Task<Message> {
+        if self.tab != Tab::Captions
+            && (self.dirty || self.save_flight.is_some() || !self.pending_navigation.is_empty())
+        {
+            self.pending_navigation
+                .push_back(Navigation::Tab(Tab::Captions));
+            self.pending_navigation.push_back(Navigation::Focus(field));
+            self.waiting = true;
+            return Task::batch([self.start_save(false), waiting_animation()]);
+        }
         let reveal = self.show_tab(Tab::Captions);
         if self.selected_picture().is_none() {
             return reveal;
@@ -1134,6 +1436,21 @@ impl ProjectView {
         self.reveal_selection()
     }
 
+    fn navigate_tab(&mut self, tab: Tab) -> Task<Message> {
+        if tab == self.tab && self.pending_navigation.is_empty() {
+            return self.show_tab(tab);
+        }
+        if self.dirty || self.save_flight.is_some() || !self.pending_navigation.is_empty() {
+            if self.tab == Tab::Captions && tab != Tab::Captions {
+                self.prepare_to_leave_caption();
+            }
+            self.pending_navigation.push_back(Navigation::Tab(tab));
+            self.waiting = true;
+            return Task::batch([self.start_save(false), waiting_animation()]);
+        }
+        self.show_tab(tab)
+    }
+
     /// Opens a folder card, or a picture in Captions with the caption field ready.
     fn open(&mut self, key: String) -> Task<Message> {
         if self.project.is_folder(&key) {
@@ -1149,6 +1466,62 @@ impl ProjectView {
             operation::focus(caption_id()),
             operation::move_cursor_to_end(caption_id()),
         ])
+    }
+
+    fn navigate_open(&mut self, key: String) -> Task<Message> {
+        if self.project.is_folder(&key) {
+            return self.open(key);
+        }
+        if self.dirty || self.save_flight.is_some() || !self.pending_navigation.is_empty() {
+            if self.tab == Tab::Captions {
+                self.prepare_to_leave_caption();
+            }
+            self.pending_navigation.push_back(Navigation::Open(key));
+            self.waiting = true;
+            return Task::batch([self.start_save(false), waiting_animation()]);
+        }
+        self.open(key)
+    }
+
+    fn can_step(&self, delta: isize) -> bool {
+        let items = self.items_in_folder();
+        self.item
+            .as_ref()
+            .and_then(|key| items.iter().position(|item| item == key))
+            .and_then(|at| at.checked_add_signed(delta))
+            .is_some_and(|next| items.get(next).is_some())
+    }
+
+    fn navigate_step(&mut self, delta: isize, extend: bool) -> Task<Message> {
+        if !self.can_step(delta) {
+            return self.step(delta, extend);
+        }
+        if self.dirty || self.save_flight.is_some() || !self.pending_navigation.is_empty() {
+            self.prepare_to_leave_caption();
+            self.pending_navigation
+                .push_back(Navigation::Step { delta, extend });
+            self.waiting = true;
+            return Task::batch([self.start_save(false), waiting_animation()]);
+        }
+        self.step(delta, extend)
+    }
+
+    fn prepare_to_leave_caption(&mut self) {
+        if self.caption_edited {
+            self.caption_edited = false;
+            if self.name_files && self.editable() {
+                self.touch();
+            }
+        }
+    }
+
+    fn run_navigation(&mut self, navigation: Navigation) -> Task<Message> {
+        match navigation {
+            Navigation::Tab(tab) => self.show_tab(tab),
+            Navigation::Step { delta, extend } => self.step(delta, extend),
+            Navigation::Open(key) => self.open(key),
+            Navigation::Focus(field) => self.focus_field(field),
+        }
     }
 
     /// Organize: moves the selection by `delta` cards (±1, or ± a row);
@@ -1290,6 +1663,10 @@ impl ProjectView {
     /// Removes the pictures and saves at once (their files have moved), then
     /// selects the card after them, or before them at the end of the folder.
     fn remove_now(&mut self, keys: Vec<String>) -> Result<Task<Message>, String> {
+        if self.save_flight.is_some() {
+            return Ok(Task::none());
+        }
+        let _transaction = self.begin_organization()?;
         let next = self.next_after(&keys);
         let removed = self.project.remove_items(&keys);
         let items = &self.project.gallery.items;
@@ -1312,12 +1689,16 @@ impl ProjectView {
     /// (their files have moved). The selection goes on to the card after
     /// them, as when removing.
     fn move_to_folder(&mut self, to: String) -> Result<Task<Message>, String> {
+        if self.save_flight.is_some() {
+            return Ok(Task::none());
+        }
         self.chooser = None;
         self.drop_target = None;
         let keys = self.selected_cards();
         if !self.editable() || keys.is_empty() || !self.can_take(&to) {
             return Ok(Task::none());
         }
+        let _transaction = self.begin_organization()?;
         let next = self.next_after(&keys);
         let mut moved = Vec::new();
         let result = self.project.move_items(&keys, &to, &mut moved);
@@ -1375,6 +1756,9 @@ impl ProjectView {
     /// files have moved). A name that's taken leaves the dialog open; it
     /// already says why.
     fn confirm_rename(&mut self) -> Result<Task<Message>, String> {
+        if self.save_flight.is_some() {
+            return Ok(Task::none());
+        }
         let Some(dialog) = &self.rename else {
             return Ok(Task::none());
         };
@@ -1385,6 +1769,7 @@ impl ProjectView {
         {
             return Ok(Task::none());
         }
+        let _transaction = self.begin_organization()?;
         let RenameDialog { key, name } = self.rename.take().expect("checked above");
         let result = self.project.rename_folder(&key, &name);
         if let Ok(new) = &result {
@@ -1569,6 +1954,27 @@ impl ProjectView {
             });
             layers.push(opaque(dim));
         }
+        if self.waiting {
+            let spinner = ["◴", "◷", "◶", "◵"][self.waiting_frame % 4];
+            let message = column![
+                row![text(spinner).size(22), text("Saving changes…").size(17)]
+                    .spacing(12)
+                    .align_y(iced::Center),
+                progress_bar(0.0..=1.0, 0.5),
+            ]
+            .spacing(12)
+            .width(240);
+            let modal = center(
+                container(message)
+                    .padding(20)
+                    .style(container::bordered_box),
+            )
+            .style(|_| container::Style {
+                background: Some(iced::Color::BLACK.scale_alpha(0.35).into()),
+                ..Default::default()
+            });
+            layers.push(opaque(modal));
+        }
         stack(layers).into()
     }
 
@@ -1704,9 +2110,13 @@ impl ProjectView {
     }
 
     fn header(&self) -> Element<'_, Message> {
-        let status: Element<'_, Message> = match (&self.lock, &self.importing) {
+        let blocked = self
+            .blocked_picture
+            .as_ref()
+            .filter(|(key, _)| self.tab == Tab::Captions && self.selected_picture() == Some(key));
+        let status: Element<'_, Message> = match (&self.importing, blocked) {
             // A bar for more than a couple; a few go by quickly.
-            (_, Some(p)) if p.total > 2 => row![
+            (Some(p), _) if p.total > 2 => row![
                 text(format!(
                     "Adding {} of {}…",
                     (p.done + 1).min(p.total),
@@ -1719,26 +2129,44 @@ impl ProjectView {
             .spacing(8)
             .align_y(iced::Center)
             .into(),
-            (_, Some(p)) => text(format!("Adding {} of {}…", p.done + 1, p.total)).into(),
-            (LockState::Held(_), None) => text("Editing").into(),
-            (LockState::ReadOnly(info), None) => {
-                let (label, stale) = match info {
-                    Some(i) => (
-                        format!(
-                            "Read-only: locked by {} on {} since {}",
-                            i.user,
-                            i.host,
-                            i.acquired_at
-                                .with_timezone(&chrono::Local)
-                                .format("%b %-d %H:%M")
+            (Some(p), _) => text(format!("Adding {} of {}…", p.done + 1, p.total)).into(),
+            (None, None) => text("Editing").into(),
+            (None, Some((_, info))) => {
+                let (label, can_break, button_label) = if self.blocked_transaction {
+                    let stale = info.as_ref().is_none_or(|i| i.is_stale(chrono::Utc::now()));
+                    let holder = info
+                        .as_ref()
+                        .map(|i| format!("{} on {}", i.user, i.host))
+                        .unwrap_or_else(|| "an unknown editor".into());
+                    (
+                        format!("Project transaction held by {holder}"),
+                        stale,
+                        "Break project lock…",
+                    )
+                } else {
+                    match info {
+                        Some(i) => (
+                            format!(
+                                "Picture open by {} on {} since {}",
+                                i.user,
+                                i.host,
+                                i.acquired_at
+                                    .with_timezone(&chrono::Local)
+                                    .format("%b %-d %H:%M")
+                            ),
+                            i.is_stale(chrono::Utc::now()),
+                            "Break picture lock…",
                         ),
-                        i.is_stale(chrono::Utc::now()),
-                    ),
-                    None => ("Read-only: lock file is unreadable".into(), true),
+                        None => (
+                            "Picture lock is unreadable".into(),
+                            true,
+                            "Break picture lock…",
+                        ),
+                    }
                 };
                 row![
                     text(label),
-                    button("Break lock…").on_press_maybe(stale.then_some(Message::BreakLock)),
+                    button(button_label).on_press_maybe(can_break.then_some(Message::BreakLock)),
                 ]
                 .spacing(8)
                 .into()
@@ -1772,7 +2200,7 @@ impl ProjectView {
             .spacing(2),
             space::horizontal(),
             status,
-            button("Save").on_press_maybe((self.dirty && self.editable()).then_some(Message::Save)),
+            button("Save").on_press_maybe(self.dirty.then_some(Message::Save)),
             button("Close")
                 .style(button::secondary)
                 .on_press_maybe(self.importing.is_none().then_some(Message::Close)),
@@ -2360,6 +2788,181 @@ impl ProjectView {
     }
 }
 
+fn waiting_animation() -> Task<Message> {
+    Task::perform(
+        async { tokio::time::sleep(std::time::Duration::from_millis(120)).await },
+        |_| Message::WaitingTick,
+    )
+}
+
+fn save_project(
+    mut project: Project,
+    baseline: GalleryFile,
+    name_files: bool,
+    keep: Option<String>,
+    mut checked_dates: HashSet<String>,
+    held_locks: Vec<(String, LockInfo)>,
+) -> Result<SaveOutcome, String> {
+    let root = project.root.clone();
+    let _transaction =
+        ProjectLock::acquire(&root).map_err(|e| format!("Couldn't take the project lock: {e}"))?;
+    for (key, expected) in &held_locks {
+        let current = lock::read_item(&root, key)
+            .map_err(|e| format!("Couldn't verify picture lock for {key}: {e}"))?;
+        if !current.is_some_and(|current| current.is_same_holder(expected)) {
+            return Err(format!(
+                "Lost the edit lock for picture {key}; nothing was saved."
+            ));
+        }
+    }
+
+    let held_keys: HashSet<String> = held_locks.iter().map(|(key, _)| key.clone()).collect();
+    for key in baseline.items.keys().chain(project.gallery.items.keys()) {
+        let changed_text = matches!(
+            (baseline.items.get(key), project.gallery.items.get(key)),
+            (Some(before), Some(now))
+                if before.caption != now.caption || before.description != now.description
+        );
+        let removed = baseline.items.contains_key(key) && !project.gallery.items.contains_key(key);
+        if (changed_text || removed) && !held_keys.contains(key) {
+            return Err(format!(
+                "Can't save changes to picture {key} without its edit lock."
+            ));
+        }
+    }
+
+    let latest = Project::load_gallery(&root)
+        .map_err(|e| format!("Couldn't load the latest gallery before saving: {e}"))?;
+    project.gallery = merge_gallery(&baseline, &project.gallery, latest)?;
+    let persisted_before_rename = project.gallery.clone();
+
+    let held_keys: Vec<String> = held_keys.into_iter().collect();
+    if name_files
+        && lock::has_item_locks_except(&root, &held_keys)
+            .map_err(|e| format!("Couldn't check picture locks before renaming: {e}"))?
+    {
+        return Err("Can't rename files while another editor has a picture open.".into());
+    }
+
+    for (key, item) in &mut project.gallery.items {
+        if item.taken_at.is_none() && checked_dates.insert(key.clone()) {
+            item.taken_at = crate::metadata::read_taken_at(&root.join(key));
+        }
+    }
+    let mut renamed = Vec::new();
+    let naming_error = if name_files {
+        project
+            .name_by_captions(keep.as_deref(), &mut renamed)
+            .err()
+            .map(|e| e.to_string())
+    } else {
+        None
+    };
+    let lease_renames: Vec<(String, String)> = held_locks
+        .iter()
+        .filter_map(|(key, _)| {
+            let new_key = renamed_key(key, &renamed);
+            (new_key != *key).then(|| (key.clone(), new_key))
+        })
+        .collect();
+    lock::rekey_item_locks(&root, &lease_renames, &held_locks)
+        .map_err(|e| format!("Couldn't move picture locks after file renaming: {e}"))?;
+    let save_error = project.save().err().map(|e| e.to_string());
+    let persisted_gallery = if save_error.is_some() {
+        persisted_before_rename
+    } else {
+        project.gallery.clone()
+    };
+    Ok(SaveOutcome {
+        project,
+        persisted_gallery,
+        renamed,
+        checked_dates,
+        naming_error,
+        save_error,
+    })
+}
+
+fn merge_gallery(
+    baseline: &GalleryFile,
+    local: &GalleryFile,
+    mut latest: GalleryFile,
+) -> Result<GalleryFile, String> {
+    latest.items = merge_map("picture", &baseline.items, &local.items, latest.items)?;
+    latest.folders = merge_map("folder", &baseline.folders, &local.folders, latest.folders)?;
+    latest.title = merge_value("gallery title", &baseline.title, &local.title, latest.title)?;
+    latest.description = merge_value(
+        "gallery description",
+        &baseline.description,
+        &local.description,
+        latest.description,
+    )?;
+    latest.immich = merge_value(
+        "Immich settings",
+        &baseline.immich,
+        &local.immich,
+        latest.immich,
+    )?;
+    Ok(latest)
+}
+
+fn merge_value<T: Clone + PartialEq>(
+    label: &str,
+    baseline: &T,
+    local: &T,
+    latest: T,
+) -> Result<T, String> {
+    if baseline == local {
+        Ok(latest)
+    } else if latest == *baseline || latest == *local {
+        Ok(local.clone())
+    } else {
+        Err(format!(
+            "Concurrent changes to {label}; reload the gallery before saving."
+        ))
+    }
+}
+
+fn merge_map<T: Clone + PartialEq>(
+    label: &str,
+    baseline: &BTreeMap<String, T>,
+    local: &BTreeMap<String, T>,
+    mut latest: BTreeMap<String, T>,
+) -> Result<BTreeMap<String, T>, String> {
+    for key in baseline.keys().chain(local.keys()) {
+        let before = baseline.get(key);
+        let now = local.get(key);
+        if before == now {
+            continue;
+        }
+        let on_disk = latest.get(key);
+        if on_disk != before && on_disk != now {
+            return Err(format!(
+                "Concurrent changes to {label} {key:?}; reload the gallery before saving."
+            ));
+        }
+        match now {
+            Some(value) => {
+                latest.insert(key.clone(), value.clone());
+            }
+            None => {
+                latest.remove(key);
+            }
+        }
+    }
+    Ok(latest)
+}
+
+fn renamed_key(key: &str, renamed: &[(String, String)]) -> String {
+    let mut key = key.to_string();
+    for (old, new) in renamed {
+        if key == *old {
+            key.clone_from(new);
+        }
+    }
+    key
+}
+
 /// How many thumbnails to make at once.
 const THUMB_CONCURRENCY: usize = 4;
 /// How far (logical px) the pointer moves after a press before it's a drag.
@@ -2760,8 +3363,159 @@ mod tests {
         project.gallery.items["a.jpg"].caption.clone()
     }
 
+    fn complete_snapshot(
+        view: &mut ProjectView,
+        project: Project,
+        name_files: bool,
+        keep: Option<String>,
+    ) -> Result<Task<Message>, String> {
+        let checked_dates = view.dates_checked.clone();
+        let baseline = view.saved_gallery.clone();
+        let held_locks = view
+            .picture_locks
+            .iter()
+            .map(|(key, lock)| (key.clone(), lock.info().clone()))
+            .collect();
+        let result = save_project(
+            project,
+            baseline,
+            name_files,
+            keep,
+            checked_dates,
+            held_locks,
+        )
+        .map(Box::new);
+        view.finish_save(result)
+    }
+
     #[test]
-    fn saves_once_edits_settle() {
+    fn independent_picture_edits_merge_and_organization_waits_for_open_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            std::fs::write(root.join(name), b"").unwrap();
+            project.add_item("", name, Item::default());
+        }
+        project.save().unwrap();
+
+        let (mut first, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        let (mut second, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        let (organizer, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        for (view, key) in [(&mut first, "a.jpg"), (&mut second, "b.jpg")] {
+            let _ = view.update(Message::SelectItem(key.into())).unwrap();
+            let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+            assert!(view.editable());
+        }
+
+        assert!(organizer.begin_organization().is_err());
+
+        let _ = first
+            .update(Message::CaptionChanged("First caption".into()))
+            .unwrap();
+        let first_snapshot = first.project.snapshot();
+        let _ = first.update(Message::Save).unwrap();
+        let _ = complete_snapshot(&mut first, first_snapshot, false, None).unwrap();
+
+        let _ = second
+            .update(Message::CaptionChanged("Second caption".into()))
+            .unwrap();
+        let second_snapshot = second.project.snapshot();
+        let _ = second.update(Message::Save).unwrap();
+        let _ = complete_snapshot(&mut second, second_snapshot, false, None).unwrap();
+
+        let (saved, _) = Project::open(&root).unwrap();
+        assert_eq!(saved.gallery.items["a.jpg"].caption, "First caption");
+        assert_eq!(saved.gallery.items["b.jpg"].caption, "Second caption");
+    }
+
+    #[test]
+    fn a_picture_lock_is_held_only_while_open_in_captions() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+
+        assert!(lock::read_item(&root, "a.jpg").unwrap().is_some());
+        let _ = view.update(Message::ShowTab(Tab::Organize)).unwrap();
+        assert!(lock::read_item(&root, "a.jpg").unwrap().is_none());
+    }
+
+    #[test]
+    fn another_view_cannot_edit_the_same_open_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut first, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        let (mut second, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        for view in [&mut first, &mut second] {
+            let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+            let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        }
+
+        assert!(first.editable());
+        assert!(!second.editable());
+    }
+
+    #[test]
+    fn losing_a_picture_lock_blocks_edits_until_it_can_be_reacquired() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        lock::break_item_lock(&root, "a.jpg").unwrap();
+        let other = ProjectLock::acquire_item(&root, "a.jpg").unwrap();
+
+        let _ = view.update(Message::Tick).unwrap();
+        assert!(!view.editable());
+
+        drop(other);
+        let _ = view.update(Message::Tick).unwrap();
+        assert!(view.editable());
+    }
+
+    #[test]
+    fn a_queued_save_is_rejected_if_its_picture_lock_was_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(Project::open(&root).unwrap().0);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        let _ = view
+            .update(Message::CaptionChanged("Keep this edit local".into()))
+            .unwrap();
+        let snapshot = view.project.snapshot();
+        let _ = view.update(Message::Save).unwrap();
+
+        lock::break_item_lock(&root, "a.jpg").unwrap();
+        let other = ProjectLock::acquire_item(&root, "a.jpg").unwrap();
+        let error = complete_snapshot(&mut view, snapshot, false, None).unwrap_err();
+
+        assert!(error.contains("Lost the edit lock"));
+        assert_eq!(saved_caption(&root), "");
+        assert!(view.dirty);
+        drop(other);
+    }
+
+    #[test]
+    fn stale_save_deadlines_are_ignored_and_latest_edits_are_saved() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Trip.gallery");
         let mut project = Project::create(&root, "Trip").unwrap();
@@ -2772,19 +3526,218 @@ mod tests {
         let (mut view, error) = ProjectView::new(project);
         assert_eq!(error, None);
         let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
 
         let _ = view.update(Message::CaptionChanged("Sun".into())).unwrap();
         let _ = view
             .update(Message::CaptionChanged("Sunset".into()))
             .unwrap();
         // The delay from the first keystroke ends, but another came after it.
-        let _ = view.update(Message::SaveDue(1)).unwrap();
+        let current_edit = view.edits;
+        let _ = view.update(Message::SaveDue(current_edit - 1)).unwrap();
         assert_eq!(saved_caption(&root), "");
         assert!(view.dirty);
+        assert!(view.save_flight.is_none());
 
-        // The delay from the last keystroke ends: now it's written.
-        let _ = view.update(Message::SaveDue(2)).unwrap();
+        // The last edit starts one background save and only its completion
+        // updates the on-disk gallery.
+        let snapshot = view.project.snapshot();
+        let _ = view.update(Message::SaveDue(current_edit)).unwrap();
+        assert!(view.save_flight.is_some());
+        assert_eq!(saved_caption(&root), "");
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
         assert_eq!(saved_caption(&root), "Sunset");
+        assert!(!view.dirty);
+    }
+
+    #[test]
+    fn edits_during_a_save_are_written_by_a_serial_follow_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        let _ = view
+            .update(Message::CaptionChanged("First".into()))
+            .unwrap();
+        let revision = view.edits;
+        let snapshot = view.project.snapshot();
+        let _ = view.update(Message::SaveDue(revision)).unwrap();
+
+        let _ = view
+            .update(Message::CaptionChanged("Second".into()))
+            .unwrap();
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
+        assert_eq!(saved_caption(&root), "First");
+        assert!(view.dirty);
+        assert!(view.save_flight.is_some(), "follow-up is serialized");
+
+        let next_snapshot = view.project.snapshot();
+        let _ = complete_snapshot(&mut view, next_snapshot, false, None).unwrap();
+        assert_eq!(saved_caption(&root), "Second");
+        assert!(!view.dirty);
+    }
+
+    #[test]
+    fn auto_save_follow_up_still_preserves_the_current_photo_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        view.set_name_files(true);
+        let _ = view
+            .update(Message::CaptionChanged("First caption".into()))
+            .unwrap();
+        let revision = view.edits;
+        let first_snapshot = view.project.snapshot();
+        let _ = view.update(Message::SaveDue(revision)).unwrap();
+        assert!(view.save_flight.as_ref().unwrap().spare_current);
+
+        let _ = view
+            .update(Message::CaptionChanged("Second caption".into()))
+            .unwrap();
+        let _ = complete_snapshot(&mut view, first_snapshot, true, Some("a.jpg".into())).unwrap();
+        assert!(view.dirty);
+        assert!(view.save_flight.as_ref().unwrap().spare_current);
+
+        let next_snapshot = view.project.snapshot();
+        let _ = complete_snapshot(&mut view, next_snapshot, true, Some("a.jpg".into())).unwrap();
+        assert!(root.join("a.jpg").exists());
+        assert!(!root.join("second-caption.jpg").exists());
+        assert_eq!(view.item.as_deref(), Some("a.jpg"));
+        assert_eq!(saved_caption(&root), "Second caption");
+    }
+
+    #[test]
+    fn photo_navigation_waits_for_the_pending_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            std::fs::write(root.join(name), b"").unwrap();
+            project.add_item("", name, Item::default());
+        }
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let initial = view.project.snapshot();
+        let _ = view.update(Message::Save).unwrap();
+        let _ = complete_snapshot(&mut view, initial, false, None).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        assert_eq!(view.item.as_deref(), Some("a.jpg"));
+        let _ = view
+            .update(Message::CaptionChanged("A caption".into()))
+            .unwrap();
+
+        let _ = view.update(Message::Step(1)).unwrap();
+        assert!(view.waiting);
+        assert_eq!(view.item.as_deref(), Some("a.jpg"));
+        assert_eq!(view.pending_navigation.len(), 1);
+        let snapshot = view.project.snapshot();
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
+
+        assert_eq!(view.item.as_deref(), Some("b.jpg"));
+        assert!(!view.waiting);
+        assert_eq!(saved_caption(&root), "A caption");
+    }
+
+    #[test]
+    fn save_failure_keeps_changes_retryable_without_releasing_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        let _ = view
+            .update(Message::CaptionChanged("Keep this edit".into()))
+            .unwrap();
+        let _ = view.update(Message::Save).unwrap();
+        assert!(view.is_saving());
+        assert!(view.editable());
+
+        assert_eq!(
+            view.update(Message::SaveFinished(Err("drive unavailable".into())))
+                .unwrap_err(),
+            "Save failed: drive unavailable"
+        );
+        assert!(view.dirty);
+        assert!(!view.is_saving());
+        assert!(view.editable());
+
+        let _ = view.update(Message::Save).unwrap();
+        let snapshot = view.project.snapshot();
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
+        assert!(!view.dirty);
+        assert_eq!(saved_caption(&root), "Keep this edit");
+        assert!(
+            view.editable(),
+            "the project lock is held through completion"
+        );
+    }
+
+    #[test]
+    fn close_waits_for_the_save_and_holds_the_lock_until_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view
+            .update(Message::CaptionChanged("Saved before close".into()))
+            .unwrap();
+
+        let _task = view.defer_close().expect("dirty view must defer closing");
+        assert!(view.waiting);
+        assert!(view.is_saving());
+        assert!(view.editable());
+        let snapshot = view.project.snapshot();
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
+
+        assert!(!view.waiting);
+        assert!(!view.dirty);
+        assert!(!view.is_saving());
+        assert!(view.editable(), "the app releases the lock after Close");
+        assert_eq!(saved_caption(&root), "Saved before close");
+    }
+
+    #[test]
+    fn save_completion_rekeys_the_selected_caption_named_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Trip.gallery");
+        let mut project = Project::create(&root, "Trip").unwrap();
+        std::fs::write(root.join("a.jpg"), b"").unwrap();
+        project.add_item("", "a.jpg", Item::default());
+        project.save().unwrap();
+        let (mut view, _) = ProjectView::new(project);
+        let _ = view.update(Message::SelectItem("a.jpg".into())).unwrap();
+        let _ = view.update(Message::ShowTab(Tab::Captions)).unwrap();
+        view.set_name_files(true);
+        let _ = view
+            .update(Message::CaptionChanged("Sunset".into()))
+            .unwrap();
+        let snapshot = view.project.snapshot();
+        let _ = view.update(Message::Save).unwrap();
+        let _ = complete_snapshot(&mut view, snapshot, true, None).unwrap();
+
+        assert!(root.join("Sunset.jpg").exists());
+        assert_eq!(view.item.as_deref(), Some("sunset.jpg"));
+        assert!(view.project.gallery.items.contains_key("sunset.jpg"));
         assert!(!view.dirty);
     }
 
@@ -2834,6 +3787,7 @@ mod tests {
             std::fs::write(root.join(&file), b"").unwrap();
             project.add_item("", &file, Item::default());
         }
+        project.save().unwrap();
         let (mut view, _) = ProjectView::new(project);
         view.set_window_size(WindowSize::new(900.0, 700.0));
         assert_eq!(view.columns(), 3);
@@ -2884,6 +3838,9 @@ mod tests {
         assert!(view.dirty);
 
         press(&mut view, Key::Character("2".into()), Modifiers::COMMAND);
+        assert_eq!(view.tab, Tab::Organize, "the tab change waits for the save");
+        let snapshot = view.project.snapshot();
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
         assert_eq!(view.tab, Tab::Captions);
         assert_eq!(
             view.item.as_deref(),
@@ -3268,6 +4225,7 @@ mod tests {
             };
             project.add_item("", name, item);
         }
+        project.save().unwrap();
         let (mut view, _) = ProjectView::new(project);
         view.name_files = true;
         let send = |view: &mut ProjectView, m| {
@@ -3275,7 +4233,10 @@ mod tests {
         };
         let save_due = |view: &mut ProjectView| {
             let edits = view.edits;
+            let snapshot = view.project.snapshot();
+            let keep = view.item.clone().filter(|_| view.caption_edited);
             send(view, Message::SaveDue(edits));
+            let _ = complete_snapshot(view, snapshot, true, keep).unwrap();
         };
         let files = || {
             let mut names: Vec<String> = std::fs::read_dir(&root)
@@ -3289,6 +4250,7 @@ mod tests {
 
         // Typing a caption: the autosave leaves that picture's name alone
         // (it's still being typed), but names the others.
+        send(&mut view, Message::ShowTab(Tab::Captions));
         send(&mut view, Message::SelectItem("IMG_1.JPG".into()));
         send(&mut view, Message::PointerReleased);
         send(
@@ -3324,7 +4286,9 @@ mod tests {
             &mut view,
             Message::CaptionChanged("Fireworks over the lake".into()),
         );
+        let snapshot = view.project.snapshot();
         send(&mut view, Message::Save);
+        let _ = complete_snapshot(&mut view, snapshot, true, None).unwrap();
         let second = "2026-07-04-fireworks-over-the-lake-2.jpg";
         assert_eq!(view.item.as_deref(), Some(second));
         assert_eq!(view.selected_cards(), [second]);
@@ -3338,7 +4302,9 @@ mod tests {
         // Turned off: names stay.
         view.name_files = false;
         send(&mut view, Message::CaptionChanged("Something else".into()));
+        let snapshot = view.project.snapshot();
         send(&mut view, Message::Save);
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
         assert_eq!(view.item.as_deref(), Some(second));
     }
 
@@ -3377,6 +4343,7 @@ mod tests {
             ["d.jpg", "Day 1", "c.jpg", "a.jpg", "b.jpg"]
                 .map(String::from)
                 .to_vec();
+        project.save().unwrap();
         let (mut view, _) = ProjectView::new(project);
 
         let m = Modifiers::COMMAND | Modifiers::SHIFT;
@@ -3393,6 +4360,13 @@ mod tests {
         assert!(view.dirty);
 
         // Not on the Immich tab.
+        let snapshot = view.project.snapshot();
+        let _ = view
+            .update(Message::Shortcut(Shortcut::Tab(Tab::Immich)))
+            .unwrap();
+        assert_eq!(view.tab, Tab::Organize, "the tab change waits for the save");
+        let _ = complete_snapshot(&mut view, snapshot, false, None).unwrap();
+        assert_eq!(view.tab, Tab::Immich);
         view.project
             .gallery
             .folders
@@ -3400,9 +4374,6 @@ mod tests {
             .unwrap()
             .order
             .reverse();
-        let _ = view
-            .update(Message::Shortcut(Shortcut::Tab(Tab::Immich)))
-            .unwrap();
         assert!(!view.menu_state().can_sort);
         let _ = view
             .update(Message::Shortcut(Shortcut::SortByDate))

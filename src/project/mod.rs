@@ -36,6 +36,8 @@ pub enum ProjectError {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ReconcileReport {
+    /// Whether reconciliation changed the persisted gallery contents.
+    pub changed: bool,
     /// Media files found on disk that had no entry (added with blank text).
     pub added_items: Vec<String>,
     /// Folders found on disk that had no entry.
@@ -44,7 +46,7 @@ pub struct ReconcileReport {
     pub missing_items: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Project {
     pub root: PathBuf,
     pub gallery: GalleryFile,
@@ -53,6 +55,10 @@ pub struct Project {
 }
 
 impl Project {
+    /// An owned copy for filesystem work that must outlive the UI update.
+    pub fn snapshot(&self) -> Self {
+        self.clone()
+    }
     /// Creates a new project directory at `root` (which must not exist, or be
     /// an empty directory) and writes an initial gallery.json.
     pub fn create(root: &Path, title: &str) -> Result<Self, ProjectError> {
@@ -71,6 +77,18 @@ impl Project {
 
     /// Opens an existing project and reconciles it with what is on disk.
     pub fn open(root: &Path) -> Result<(Self, ReconcileReport), ProjectError> {
+        let gallery = Self::load_gallery(root)?;
+        let mut project = Self {
+            root: root.to_path_buf(),
+            gallery,
+            missing: Vec::new(),
+        };
+        let report = project.reconcile()?;
+        Ok((project, report))
+    }
+
+    /// Reads the persisted gallery without reconciling it against media files.
+    pub fn load_gallery(root: &Path) -> Result<GalleryFile, ProjectError> {
         let path = root.join(GALLERY_FILE);
         let bytes = match fs::read(&path) {
             Ok(b) => b,
@@ -83,13 +101,7 @@ impl Project {
         if gallery.format_version > gallery::FORMAT_VERSION {
             return Err(ProjectError::UnsupportedVersion(gallery.format_version));
         }
-        let mut project = Self {
-            root: root.to_path_buf(),
-            gallery,
-            missing: Vec::new(),
-        };
-        let report = project.reconcile()?;
-        Ok((project, report))
+        Ok(gallery)
     }
 
     /// Writes gallery.json atomically.
@@ -105,6 +117,7 @@ impl Project {
     /// Matches by path only for now; matching moved files by content hash is
     /// still to do (DESIGN.md, "Reconciling with the filesystem").
     pub fn reconcile(&mut self) -> io::Result<ReconcileReport> {
+        let before = self.gallery.clone();
         let mut report = ReconcileReport::default();
         let mut seen_folders = Vec::new();
         let mut seen_items = Vec::new();
@@ -119,6 +132,7 @@ impl Project {
             .cloned()
             .collect();
         self.missing = report.missing_items.clone();
+        report.changed = self.gallery != before;
         Ok(report)
     }
 
@@ -1035,19 +1049,18 @@ mod tests {
         sync(&file).unwrap();
     }
 
-    /// Creating a project on a network drive, where macOS refuses a full
-    /// sync. Opt-in, since it writes there (and cleans up):
-    /// `PLAKKARD_NETWORK_DIR=/Volumes/share cargo test -- --ignored network`
+    /// Creating, saving, reopening, and locking a project. Uses a local
+    /// temporary directory by default; set `PLAKKARD_NETWORK_DIR` to exercise
+    /// the same operations on a mounted share.
     #[test]
-    #[ignore]
-    fn creates_a_project_on_a_network_drive() {
-        let Ok(dir) = std::env::var("PLAKKARD_NETWORK_DIR") else {
-            return;
+    fn creates_saves_reopens_project_and_lock() {
+        let scratch = match std::env::var_os("PLAKKARD_NETWORK_DIR") {
+            Some(dir) => tempfile::Builder::new()
+                .prefix(".plakkard-test-")
+                .tempdir_in(dir)
+                .unwrap(),
+            None => tempfile::tempdir().unwrap(),
         };
-        let scratch = tempfile::Builder::new()
-            .prefix(".plakkard-test-")
-            .tempdir_in(dir)
-            .unwrap();
         let root = scratch.path().join("Trip.gallery");
         let mut project = Project::create(&root, "Trip").unwrap();
         project.create_folder("", "Day 1").unwrap();
